@@ -17,8 +17,8 @@ the main design goal: the code should make the modeling decisions visible.
    training-fold lambda scaling.
 5. [Posterior sampling](posterior_sampling.md): uncertainty of the LASSO
    coefficients at one chosen λ.
-6. [Architecture](architecture.md): where solvers, compatibility calls,
-   and future methods belong.
+6. [Architecture](architecture.md): where solvers, shared loops,
+   experimental families and future methods belong.
 
 The repository [README](../README.md) is the quick start and current
 feature/status summary. These Markdown files can become a Documenter.jl
@@ -33,7 +33,7 @@ a problem, solver, stop, and path. For penalized nonnegative LASSO:
 ```julia
 using Prism
 problem = LassoProblem(A, b; constraint=:nonnegative)
-solver = initialize(problem, FISTA())
+solver = init(problem, FISTA())
 results = solve_path!(solver)  # 30 values, λmax down to 1e-4 λmax
 # Or: solve_path!(solver, lambdas; stop_on_failure=true)
 ```

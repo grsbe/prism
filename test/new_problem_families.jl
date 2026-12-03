@@ -40,7 +40,7 @@ using Prism
     @test solve(zero, FISTA(step=:exact)).x == zeros(3)
     @test solve(zero, ADMM()).x == zeros(3)
     @test_throws ArgumentError ConstrainedLassoProblem(A, b, -1)
-    @test_throws ArgumentError initialize(ConstrainedLassoProblem(A, b, 1.0),
+    @test_throws ArgumentError init(ConstrainedLassoProblem(A, b, 1.0),
                                           FISTA(); x0=b)
 
     wide = ConstrainedLassoProblem([1.0 1.0], [2.0], 1.0;
@@ -51,7 +51,7 @@ using Prism
     @test wide_result.optimality_residual < 1e-6
 
     problem = ConstrainedLassoProblem(A, b, 1.0)
-    solver = initialize(problem, FISTA(step=:exact))
+    solver = init(problem, FISTA(step=:exact))
     first = solve!(solver)
     saved = copy(first.x)
     solve!(solver; warm_start=false)
@@ -94,7 +94,7 @@ end
         @test result.x ≈ expected_x atol=1e-5
         @test result.z ≈ expected_z atol=1e-5
         @test result.kkt_residual < 1e-6
-        default_solver = initialize(mixed, FISTA(step=:exact), 1.0)
+        default_solver = init(mixed, FISTA(step=:exact), 1.0)
         @test default_solver.base.stop isa DualGapStop
         mapped = solve!(default_solver, 0.2)
         @test mapped.converged
@@ -108,12 +108,12 @@ end
                                                        z_constraint=:wrong)
     @test_throws ArgumentError BlockLassoRidgeProblem(A, A, b;
                                                        x_constraint=:wrong)
-    @test_throws ArgumentError initialize(
+    @test_throws ArgumentError init(
         BlockLassoRidgeProblem(A, A, b; z_constraint=:nonnegative),
         FISTA(), 1.0; z0=[0.0, -1.0])
 
     problem = BlockLassoRidgeProblem(A, A, b)
-    solver = initialize(problem, FISTA(step=:exact), 1.0)
+    solver = init(problem, FISTA(step=:exact), 1.0)
     @test solver.base.stop isa DualGapStop
     first = solve!(solver, 0.2)
     saved_x, saved_z = copy(first.x), copy(first.z)
@@ -129,7 +129,7 @@ end
                                 restart=true, on_result=(i, _) -> push!(seen, i)))
     @test seen == [1, 2]
     @test_throws DimensionMismatch BlockLassoRidgeProblem(A, ones(3, 2), b)
-    @test_throws ArgumentError initialize(problem, FISTA(), -1.0)
+    @test_throws ArgumentError init(problem, FISTA(), -1.0)
     @test_throws ArgumentError block_dual_gap(problem, first.x, first.z,
                                               0.2, 0.0)
     zero_ridge = solve(problem, FISTA(step=:exact), 0.2, 0.0)

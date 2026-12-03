@@ -1,3 +1,7 @@
 /Manifest.toml
 *.pdf
 *.png
+# Binary benchmark outputs stay on disk but out of git; the CSV tables and
+# README notes next to them are tracked.
+benchmark/results/**/*.jld2
+*.orig

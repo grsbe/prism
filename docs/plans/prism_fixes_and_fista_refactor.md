@@ -1,5 +1,13 @@
 # Implementation plan: one shared FISTA loop and six fixes in Prism
 
+> **Status: applied.** This plan was carried out before version 0.1.0. The
+> reference copy of the refactored sources it mentions
+> (`prism_fixes_reference/refactored_src/`) was removed from the tree in
+> 0.2.0 because it had diverged from `src/`; it is still available at the
+> git tag `v0.1.0`. `fista_golden.jl` and `fista_golden_compare.jl` are kept
+> and updated: they record the exact behaviour of every solver on fixed
+> cases and are the check to run before and after any refactor.
+
 This plan has two parts. Part A replaces five copies of the FISTA iteration
 with one shared loop, without changing any numerical result. Part B fixes six
 defects found in a code review. Do Part A first, then Part B.

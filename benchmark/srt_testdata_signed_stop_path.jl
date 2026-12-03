@@ -123,8 +123,8 @@ function main()
                                                  length=BASE_POINTS)))
     base_grid[1] = lambda_max
     base_grid[end] = lambda_max * BASE_MIN_RATIO
-    precise = initialize(problem, FISTA(step=:power, stop=DualGapStop(tol=1e-4)))
-    earlier = initialize(problem,
+    precise = init(problem, FISTA(step=:power, stop=DualGapStop(tol=1e-4)))
+    earlier = init(problem,
                          FISTA(step=precise.step,
                                stop=GradientMappingStop(atol=0, rtol=1e-3)))
     mkpath(OUT_DIR)

@@ -33,7 +33,7 @@ CUDA.allowscalar(false)
     b = CuArray(Float32[2, -1])
     problem = GroupLassoProblem(A, b, [[1], [2]];
                                 constraint=:nonnegative)
-    path = solve_path!(initialize(problem, FISTA(step=:frobenius));
+    path = solve_path!(init(problem, FISTA(step=:frobenius));
                        n_lambdas=3, min_ratio=0.1)
     @test length(path) == 3
     @test all(iszero, Array(path[1].x))

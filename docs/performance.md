@@ -9,7 +9,7 @@ from choices that carry a real cost.
 
 | Behavior | Benefit | Qualification |
 | --- | --- | --- |
-| Reusable FISTA workspaces and in-place gradient and prox buffers | Avoid most per-iteration allocations | Construct `initialize(problem, method)` once for repeated solves |
+| Reusable FISTA workspaces and in-place gradient and prox buffers | Avoid most per-iteration allocations | Construct `init(problem, method)` once for repeated solves |
 | Warm starts on an automatic or supplied $\lambda$ path | Often saves iterations | Best used for a descending path; a poor previous solution can also hurt |
 | FISTA update gate, then returned-point dual gap | Skips expensive certificate checks while updates are large | A check needs extra products; older gradient mapping remains opt-in |
 | FISTA `step=:auto` | Avoids a full SVD for large matrices | Power estimate with a 1.2 safety factor is **not certified** |
@@ -141,7 +141,7 @@ passing the device library's pool release:
 
 ```julia
 for ridge in ridges
-    solver = initialize(problem, FISTA(), ridge)
+    solver = init(problem, FISTA(), ridge)
     path = solve_path!(solver, lambdas)
     # ... save what you need from `path` ...
     solver = path = nothing

@@ -25,7 +25,7 @@ using Prism
         grid = lambda_grid(problem)
         @test length(grid) == 30
         @test all(iszero, solve(problem, FISTA(step=:exact), grid[1]).x)
-        solver = initialize(problem, FISTA(step=:exact))
+        solver = init(problem, FISTA(step=:exact))
         path = solve_path!(solver, [grid[1], 1.0])
         @test length(path) == 2
         @test path[2].x ≈ answer

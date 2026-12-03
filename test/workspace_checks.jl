@@ -31,7 +31,7 @@ using Random
             penalty in (L1(), Huber(0.4))
         problem = LassoProblem(A, b; constraint, loss, penalty)
         lambda = 2.0  # lambda_grid is undefined for the Huber penalty
-        solver = initialize(problem, FISTA(stop=stop))
+        solver = init(problem, FISTA(stop=stop))
         result = solve!(solver, lambda)
         @test result.stop_reason == :dual_gap
         @test Prism._fista_gap(solver, lambda) ≈
@@ -50,7 +50,7 @@ using Random
                                          sparse_design ? sparse(B) : B, b;
                                          x_constraint=xc, z_constraint=zc, loss)
         lambda, ridge = 2.0, 0.7
-        solver = initialize(problem, FISTA(stop=stop), ridge)
+        solver = init(problem, FISTA(stop=stop), ridge)
         result = solve!(solver, lambda)
         @test result.stop_reason == :dual_gap
         @test Prism._fista_gap(solver, lambda) ≈
@@ -69,7 +69,7 @@ using Random
         groups = [collect(i:i+3) for i in 1:4:nx]
         problem = GroupLassoProblem(A, b, groups; constraint)
         lambda = 0.05 * lambda_grid(problem; n_lambdas=2)[1]
-        solver = initialize(problem, FISTA(stop=stop))
+        solver = init(problem, FISTA(stop=stop))
         result = solve!(solver, lambda)
         @test result.stop_reason == :dual_gap
         @test Prism._fista_gap(solver, lambda) ≈
@@ -79,7 +79,7 @@ using Random
     # Allocation of a whole solve must not grow with the iteration count.
     problem = BlockLassoRidgeProblem(A, B, b; constraint=:nonnegative)
     function solve_bytes(maxiter)
-        solver = initialize(problem, FISTA(stop=DualGapStop(tol=1e-14, maxiter=maxiter)), 0.7)
+        solver = init(problem, FISTA(stop=DualGapStop(tol=1e-14, maxiter=maxiter)), 0.7)
         solve!(solver, 2.0)
         return @allocated solve!(solver, 2.0; warm_start=false)
     end
@@ -99,14 +99,14 @@ end
     b = [1.0, -0.5, 0.2]
     lambdas = [0.4, 0.2, 0.1, 0.05, 0.02]
     calls[] = 0
-    solver = initialize(LassoProblem(A, b), FISTA())
+    solver = init(LassoProblem(A, b), FISTA())
     plain = solve_path!(solver, lambdas; restart=true)
     cleaned = solve_path!(solver, lambdas; restart=true,
                           on_result=release_memory_callback(reclaim; every=2))
     @test calls[] == 2                       # after points 2 and 4
     @test all(p.x == c.x for (p, c) in zip(plain, cleaned))
 
-    block = initialize(BlockLassoRidgeProblem(A, reshape([0.5, 0.1, 0.2], 3, 1), b),
+    block = init(BlockLassoRidgeProblem(A, reshape([0.5, 0.1, 0.2], 3, 1), b),
                        FISTA(), 0.7)
     solve_path!(block, lambdas; store=false,
                 on_result=release_memory_callback(reclaim))
@@ -115,7 +115,7 @@ end
 
 @testset "block design storage" begin
     A, B, b = rand(6, 3), rand(6, 2), rand(6)
-    combined(A, B) = initialize(BlockLassoRidgeProblem(A, B, b), FISTA(), 0.5).base.problem.A
+    combined(A, B) = init(BlockLassoRidgeProblem(A, B, b), FISTA(), 0.5).base.problem.A
     @test combined(A, B) isa Matrix                       # CPU dense: materialized
     @test combined(view(A, :, 1:2), B) isa Matrix
     @test combined(sparse(A), sparse(B)) isa Prism.BlockDesign

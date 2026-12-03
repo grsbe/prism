@@ -70,26 +70,26 @@ function main()
                         check_every=ITERATIONS,
                         maxiter=ITERATIONS)
     cpu_dense, cpu_dense_setup = build_timed() do
-        initialize(dense_problem, FISTA(step=:power, stop=fista_stop))
+        init(dense_problem, FISTA(step=:power, stop=fista_stop))
     end
     step = cpu_dense.step
     As, sparse_conversion = build_timed(() -> sparse(A))
     cpu_sparse, cpu_sparse_setup = build_timed() do
-        initialize(LassoProblem(As, b; constraint=:nonnegative),
+        init(LassoProblem(As, b; constraint=:nonnegative),
                    FISTA(step=step, stop=fista_stop))
     end
     Ag, dense_transfer = build_timed(() -> CuArray(A); gpu=true)
     bg, vector_transfer = build_timed(() -> CuArray(b); gpu=true)
     gpu_dense, gpu_dense_setup = build_timed(
-        () -> initialize(LassoProblem(Ag, bg; constraint=:nonnegative),
+        () -> init(LassoProblem(Ag, bg; constraint=:nonnegative),
                          FISTA(step=step, stop=fista_stop)); gpu=true)
     Acsr, csr_transfer = build_timed(
         () -> CUDA.CUSPARSE.CuSparseMatrixCSR(As); gpu=true)
     gpu_csr, gpu_csr_setup = build_timed(
-        () -> initialize(LassoProblem(Acsr, bg; constraint=:nonnegative),
+        () -> init(LassoProblem(Acsr, bg; constraint=:nonnegative),
                          FISTA(step=step, stop=fista_stop)); gpu=true)
     cpu_admm, cpu_admm_setup = build_timed() do
-        initialize(dense_problem, ADMM(rho=inv(step), stop=admm_stop))
+        init(dense_problem, ADMM(rho=inv(step), stop=admm_stop))
     end
 
     println("dataset=", DATA_DIR)

@@ -32,7 +32,7 @@ CUDA.allowscalar(false)
             @test gpu.x isa CuArray
         end
     end
-    solver = initialize(LassoProblem(CuArray(Float32[1 0; 0 1]),
+    solver = init(LassoProblem(CuArray(Float32[1 0; 0 1]),
                                      CuArray(Float32[1, -1])),
                         FISTA(step=:power))
     first = solve!(solver, 0.5f0)

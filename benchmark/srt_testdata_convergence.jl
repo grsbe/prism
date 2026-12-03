@@ -64,15 +64,15 @@ function main()
     A = load_single("A.jld2")
     b = load_single("y_noisy_SNR30.jld2")
     cpu_problem = LassoProblem(A, b; constraint=:nonnegative)
-    cpu = initialize(cpu_problem, FISTA(step=:power))
+    cpu = init(cpu_problem, FISTA(step=:power))
     step = cpu.step
     Ag = CuArray(A)
     bg = CuArray(b)
-    gpu_dense = initialize(
+    gpu_dense = init(
         LassoProblem(Ag, bg; constraint=:nonnegative),
         FISTA(step=step))
     Acsr = CUDA.CUSPARSE.CuSparseMatrixCSR(sparse(A))
-    gpu_csr = initialize(
+    gpu_csr = init(
         LassoProblem(Acsr, bg; constraint=:nonnegative),
         FISTA(step=step))
     CUDA.synchronize()

@@ -5,10 +5,12 @@
 using Prism, LinearAlgebra, SparseArrays, Random, Serialization, Logging
 
 record = Dict{String,Any}()
+const initialize = isdefined(Prism, :init) ? Prism.init : Prism.initialize
 function keep!(name, result)
     fields = Dict{Symbol,Any}()
-    for f in fieldnames(typeof(result))
-        v = getfield(result, f)
+    for f in propertynames(result)
+        f === :details && continue
+        v = getproperty(result, f)
         fields[f] = v isa AbstractArray ? collect(v) : v
     end
     haskey(record, name) && error("duplicate case name $name")
@@ -84,12 +86,41 @@ with_logger(NullLogger()) do
                 keep!("constrained/$tag/$radius/cold", solve!(solver; warm_start=false))
             end
         end
-        # compatibility entry points
-        keep!("compat/$T/a", lasso_fista(A, b, T(0.5); return_info=true))
-        keep!("compat/$T/b", nonnegative_lasso_fista(A, b, T(0.5); reltol=1e-5, return_info=true))
-        solver = LassoFISTASolver(A, b)
-        keep!("compat/$T/c", lasso_fista(solver, T(0.5); return_info=true))
-        keep!("compat/$T/d", nonnegative_lasso_fista(solver, T(0.2); warm_start=true, reltol=1e-4, return_info=true))
+        # ADMM (penalized and L1-ball) and TV-PDHG
+        for constraint in (:signed, :nonnegative),
+            (sname, stop) in (("gap", DualGapStop(maxiter=3_000)), ("kkt", KKTStop(rtol=1e-5, check_every=3, maxiter=3_000)),
+                              ("short", DualGapStop(tol=1e-12, maxiter=40)))
+            for (wname, AA) in (("wide", A), ("tall", A[:, 1:20]))
+                solver = initialize(LassoProblem(AA, b; constraint), ADMM(; stop, rho=T(1.5)))
+                for (k, lambda) in enumerate(lambdas)
+                    keep!("admm/$T/$sname/$constraint/$wname/$k", solve!(solver, lambda))
+                end
+                keep!("admm/$T/$sname/$constraint/$wname/cold", solve!(solver, lambdas[2]; warm_start=false))
+                for radius in T[0, 2, 1000]
+                    cs = initialize(ConstrainedLassoProblem(AA, b, radius; constraint), ADMM(; stop))
+                    keep!("cadmm/$T/$sname/$constraint/$wname/$radius/1", solve!(cs))
+                    keep!("cadmm/$T/$sname/$constraint/$wname/$radius/2", solve!(cs))
+                    keep!("cadmm/$T/$sname/$constraint/$wname/$radius/cold", solve!(cs; warm_start=false))
+                end
+            end
+            sname == "gap" || continue
+            for isotropic in (true, false), step in (:auto, :exact, :frobenius)
+                tv = initialize(TVProblem(A, b, (6, 8), T(0.2); constraint, isotropic),
+                                PDHG(; step, stop=KKTStop(rtol=1e-4, maxiter=2_000)))
+                for (k, lambda) in enumerate(lambdas)
+                    keep!("tv/$T/$constraint/$isotropic/$step/$k", solve!(tv, lambda))
+                end
+            end
+        end
+        # automatic path and cross-validation
+        for constraint in (:signed, :nonnegative)
+            p = LassoProblem(A, b; constraint)
+            for (k, r) in enumerate(solve_path(p, FISTA(); n_lambdas=6))
+                keep!("path/$T/$constraint/$k", r)
+            end
+            cv = cross_validate(p, FISTA(); fold_ids=repeat(1:3, 10), lambda_ratios=[1.0, 0.3, 0.1, 0.03])
+            keep!("cv/$T/$constraint", cv)
+        end
     end
 end
 serialize(ARGS[1], record)

@@ -7,18 +7,19 @@ The core choices are explicit: **problem**, **solver**, **stopping rule**,
 and **regularization path**.
 
 Prism is a new package under development, not a drop-in replacement for
-SparseReconstructionToolkit (SRT). It retains a small, separate compatibility
-surface; SRT remains unchanged.
+SparseReconstructionToolkit (SRT). The SRT-style entry points
+(`lasso_fista`, `LassoFISTASolver`, ...) were removed in version 0.2; SRT
+itself remains unchanged as the snapshot of that interface.
 
 ## Install
 
-Prism requires Julia 1.11 or newer. It is not registered yet. Until the
-renamed source is pushed, use `Pkg.develop(path="/home/tobias-grasberger/prism")`.
-After pushing it, install directly from the renamed GitHub repository:
+Prism requires Julia 1.11 or newer. It is not registered yet; install it
+from GitHub, preferably pinned to a release tag so that results do not change
+with later commits:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/grsbe/prism.git")
+Pkg.add(url="https://github.com/grsbe/prism.git", rev="v0.2.0")
 using Prism
 ```
 
@@ -29,9 +30,11 @@ project environment. From the checkout itself, run
 `julia --project=. -e 'using Pkg; Pkg.instantiate(); using Prism'`
 to verify it loads.
 
-CPU solvers need no optional packages. Posterior sampling adds one regular
-dependency, `SpecialFunctions`; an environment that already uses a local
-checkout through `Pkg.develop` must run `Pkg.resolve()` once to pick it up. For GPU FISTA, add `CUDA` to the
+CPU solvers need no optional packages. The regular dependencies are
+`SpecialFunctions` (posterior sampling) and `CommonSolve` (the shared
+`init`/`solve`/`solve!` names); an environment that already uses a local
+checkout through `Pkg.develop` must run `Pkg.resolve()` once to pick up a
+new one. For GPU FISTA, add `CUDA` to the
 *calling project's* environment (`Pkg.add("CUDA")`), then check
 `CUDA.functional()` before moving the matrix and observations to the GPU.
 The optional Gurobi backend requires `JuMP`, `Gurobi`, and a working Gurobi
@@ -43,11 +46,17 @@ license in that environment.
 | --- | --- | --- |
 | Signed or nonnegative penalized LASSO | FISTA, ADMM; optional Gurobi QP | FISTA: dense/sparse CPU and dense/CSR CUDA; ADMM: dense CPU |
 | Disjoint group LASSO, signed or nonnegative | FISTA | Dense/sparse CPU and dense/CSR CUDA |
-| Signed or nonnegative least squares in an L1 ball | FISTA, ADMM | Dense CPU |
-| Sparse block plus smooth ridge block; independent nonnegativity on each block | FISTA | Dense CPU, GPU dense/CSR |
-| L1 plus squared graph-Laplacian smoothing | FISTA | Dense CPU |
-| L1 plus 2D isotropic or anisotropic total variation | PDHG | Dense CPU |
-| Posterior samples for signed or nonnegative LASSO at one λ | Gibbs | Dense/sparse CPU, Float64 |
+| Sparse block plus smooth ridge block; independent nonnegativity on each block | FISTA | Dense/sparse CPU, GPU dense/CSR |
+| Posterior samples for LASSO or the block model at fixed penalties | Gibbs | Dense/sparse CPU, Float64 |
+| *Experimental:* signed or nonnegative least squares in an L1 ball | FISTA, ADMM | Dense CPU |
+| *Experimental:* L1 plus squared graph-Laplacian smoothing | FISTA | Dense CPU |
+| *Experimental:* L1 plus 2D isotropic or anisotropic total variation | PDHG | Dense CPU |
+
+The three **experimental** families (`ConstrainedLassoProblem`,
+`LaplacianLassoProblem`, `TVProblem`) are CPU dense and least squares only,
+their optimality checks allocate, and they have no path grid,
+cross-validation or sampler. They are tested, but their interface may change
+or be removed in a minor release.
 
 For group sparsity, provide a partition of coefficient indices; every column
 must belong to exactly one nonempty group. For example:
@@ -61,8 +70,8 @@ result = solve(problem, FISTA(), 0.2)
 The default group weight is `sqrt(length(group))`; pass `weights` to override
 it. This selects whole groups, not individual coefficients within a selected
 group. Groups need not be contiguous. Overlapping groups are not supported.
-A group path uses the same `lambda_grid` and `solve_path!` workflow as LASSO,
-but grouped cross-validation is not yet implemented.
+A group path uses the same `lambda_grid`, `solve_path!` and `cross_validate`
+workflow as LASSO.
 
 The central problem is
 
@@ -75,7 +84,24 @@ types replace or augment the regularizer; they do not hide all choices behind
 a single constructor. For a block problem, use `BlockLassoRidgeProblem(A, B, b;
 x_constraint=:nonnegative, z_constraint=:signed)` (or reverse the two)
 to control the L1 and L2 blocks independently. The `constraint` keyword
-still sets both blocks together.
+still sets both blocks together. The ridge penalty is an argument next to
+the problem, and everything available for LASSO is available at a fixed
+ridge:
+
+```julia
+problem = BlockLassoRidgeProblem(A, B, b; x_constraint=:nonnegative,
+                                 z_constraint=:signed)
+solver = init(problem, FISTA(), ridge)
+lambdas = lambda_grid(solver; n_lambdas=40)   # λmax depends on the ridge
+path = solve_path!(solver, lambdas)            # each result has .x and .z
+cv = cross_validate(problem, FISTA(), ridge; fold_ids)
+samples = sample_posterior(problem, path[12])  # (x=..., z=...) summaries
+```
+
+For a block problem the smallest penalty with an empty sparse block is not
+`maximum(A'b)`: the ridge block first absorbs what it can. `lambda_grid`
+therefore solves the ridge-only fit once (to the method's stopping
+tolerance) and leaves it in the solver as the warm start of the path.
 
 ### Robust data fit: Huber loss
 
@@ -112,7 +138,7 @@ Gurobi reject it. `kkt_ratio` is reported relative to $\lambda\delta$.
 
 ```julia
 problem = LassoProblem(A, b; constraint=:nonnegative, penalty=Huber(0.5))
-results = solve_path!(initialize(problem, FISTA()), [10.0, 3.0, 1.0])
+results = solve_path!(init(problem, FISTA()), [10.0, 3.0, 1.0])
 ```
 
 A LASSO solver can be reused across a descending
@@ -138,12 +164,19 @@ result = solve(problem, method, 0.2)
 @show result.x result.converged result.kkt_ratio
 
 # Reuse workspaces and warm-start a descending path.
-solver = initialize(problem, method)
+solver = init(problem, method)
 results = solve_path!(solver)  # 30 log-spaced λ, from λmax to 1e-4 λmax
 # Or inspect/customize the grid; explicit paths still work:
 lambdas = lambda_grid(problem; min_ratio=1e-2, n_lambdas=50)
 results = solve_path!(solver, lambdas)
 ```
+
+`init`, `solve` and `solve!` are the functions of
+[CommonSolve.jl](https://github.com/SciML/CommonSolve.jl), so Prism can be
+loaded next to other packages that use those names. Every solver returns the
+same `SolveResult`; what is specific to a problem family (`lambda`,
+`kkt_ratio`, the ridge block `z`, ...) is read like a field, and
+`propertynames(result)` lists it.
 
 The automatic LASSO path computes its full grid by default; a flat RMSE
 does not stop it or imply stable coefficients. Choose a λ using a separate
@@ -208,7 +241,7 @@ physical identifiability.
 
 ## Posterior uncertainty
 
-A LASSO solution is a point estimate. `sample_posterior` draws coefficient
+A LASSO or block solution is a point estimate. `sample_posterior` draws coefficient
 vectors from the distribution
 $p(x\mid b)\propto\exp(-(\tfrac12\|Ax-b\|^2+\lambda\|x\|_1)/\sigma^2)$
 (restricted to $x\ge0$ for nonnegative problems), whose most probable point
@@ -225,7 +258,9 @@ credible_interval(samples; level=0.9)                    # (lower, upper)
 The intervals are conditional on the chosen $\lambda$ and on
 `noise_variance` (default 1, correct for whitened data). Draws are never
 exactly zero. Check `samples.rhat` and `samples.ess` before trusting the
-numbers. See [posterior sampling](docs/posterior_sampling.md).
+numbers. For a `BlockLassoRidgeProblem` the ridge block adds a normal prior
+with variance `noise_variance / ridge`, and every summary is returned as
+`(x=..., z=...)`. See [posterior sampling](docs/posterior_sampling.md).
 
 ## Choosing a method
 
@@ -259,16 +294,17 @@ a published documentation site has not been configured.
 
 Prism has tests for analytical solutions, KKT and primal-dual stopping,
 correlated columns, warm-start ownership, paths, the SRT ADMM
-false-convergence example, and the posterior sampler against exact
-low-dimensional posteriors. Optional tests compare migrated objectives and
-the legacy FISTA stop with SRT, test CUDA on an NVIDIA RTX PRO 6000
-Blackwell, and compare against Gurobi. Run core tests from the repository:
+false-convergence example, and the posterior samplers against exact
+low-dimensional posteriors. The suite also runs Aqua.jl (package hygiene)
+and JET.jl (static analysis). Optional tests, not part of the default run,
+cover CUDA (`test/optional_cuda.jl`, checked on an NVIDIA RTX PRO 6000
+Blackwell) and a comparison against Gurobi (`test/optional_gurobi.jl`).
+Run the core tests from the repository:
 
 ```bash
-julia --project=. test/runtests.jl
+julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
 Soft-min robust LASSO (the Huber loss is the available robust option), SRT's remaining hyperparameter and resampling workflows,
-and integrated disk checkpoints have not been migrated. Grouped LASSO CV is
-available. The Gurobi extension
+and integrated disk checkpoints have not been migrated. The Gurobi extension
 covers basic penalized LASSO only. No publication license has been chosen.

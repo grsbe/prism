@@ -10,7 +10,8 @@ the (non-sparse) Huber penalty. With
 `x_constraint` and `z_constraint` independently select `:signed` or
 `:nonnegative`. The legacy `constraint` keyword sets both unless overridden.
 """
-struct BlockLassoRidgeProblem{MA<:AbstractMatrix,MB<:AbstractMatrix,VB<:AbstractVector,L<:DataLoss,R<:CoefficientPenalty}
+struct BlockLassoRidgeProblem{MA<:AbstractMatrix,MB<:AbstractMatrix,VB<:AbstractVector,
+                              L<:DataLoss,R<:CoefficientPenalty} <: AbstractProblem
     A::MA
     B::MB
     b::VB
@@ -32,9 +33,7 @@ function BlockLassoRidgeProblem(A::AbstractMatrix, B::AbstractMatrix,
     size(B, 2) > 0 || throw(ArgumentError("B must have at least one column"))
     eltype(B) == eltype(b) ||
         throw(ArgumentError("A, B, and b must have the same float element type"))
-    finite_B = B isa AbstractSparseMatrix ? all(isfinite, nonzeros(B)) :
-               all(isfinite, B)
-    finite_B || throw(ArgumentError("B must be finite"))
+    _all_finite(B) || throw(ArgumentError("B must be finite"))
     return BlockLassoRidgeProblem(A, B, b, x_constraint, z_constraint,
                                   validated.loss, validated.penalty)
 end
@@ -83,22 +82,6 @@ function _block_gap_from_dual(problem, primal, u, gx, gz, lambda, ridge)
     return max(zero(gap), gap)
 end
 
-"""Owned sparse and ridge coefficient snapshots with joint KKT diagnostics."""
-struct BlockResult{VX,VZ,T,D}
-    x::VX
-    z::VZ
-    lambda::T
-    ridge::T
-    objective::T
-    residual_norm::T
-    kkt_residual::T
-    kkt_ratio::T
-    converged::Bool
-    stop_reason::Symbol
-    iterations::Int
-    diagnostics::D
-end
-
 function block_kkt_residual(problem::BlockLassoRidgeProblem, x, z,
                             lambda, ridge)
     _validate_lambda(lambda)
@@ -127,22 +110,20 @@ function _block_result(problem, coefficients, nx, lambda, ridge,
     x = copy(view(coefficients, 1:nx))
     z = copy(view(coefficients, nx+1:length(coefficients)))
     r = problem.A * x + problem.B * z - problem.b
-    residual = norm(r)
-    objective = _loss_value(problem.loss, r) +
-                lambda * _penalty_value(problem.penalty, x) +
-                0.5 * ridge * sum(abs2, z)
+    objective = _block_primal(problem, x, z, lambda, ridge, r)
     kkt = block_kkt_residual(problem, x, z, lambda, ridge)
-    ratio = iszero(lambda) ? (iszero(kkt) ? zero(kkt) : oftype(kkt, Inf)) :
-            kkt / (lambda * _penalty_slope(problem.penalty))
-    T = promote_type(typeof(objective), typeof(float(lambda)),
-                     typeof(float(ridge)))
-    _warn_kkt_ratio(ratio, lambda, reason)
-    return BlockResult(x, z, T(lambda), T(ridge), T(objective),
-                       T(residual), T(kkt), T(ratio), converged, reason,
-                       iterations, diagnostics)
+    return _penalized_result(x, objective, norm(r), kkt, (; lambda, ridge),
+                             converged, reason, iterations, diagnostics;
+                             slope=_penalty_slope(problem.penalty),
+                             extra=(; z))
 end
 
-"""Matrix-free `[A B]` operator, preserving dense or sparse device storage."""
+"""
+Matrix-free `[A B]` operator, preserving dense or sparse device storage. The
+solvers only use `mul!` with it and with its adjoint, `norm` and `size`.
+Element access works too, so generic `AbstractMatrix` code (display,
+`Matrix(D)`, fallbacks) is correct, but it is slow and not for hot loops.
+"""
 struct BlockDesign{T,MA,MB,V} <: AbstractMatrix{T}
     A::MA
     B::MB
@@ -167,7 +148,15 @@ Base.size(D::BlockDesign, i::Integer) = i == 1 ? size(D.A, 1) :
     i == 2 ? size(D.A, 2) + size(D.B, 2) : 1
 LinearAlgebra.norm(D::BlockDesign) = sqrt(sum(abs2, D.A) + sum(abs2, D.B))
 
-# BlockDesign has no getindex, so the generic matrix display would throw.
+Base.@propagate_inbounds function Base.getindex(D::BlockDesign, i::Int, j::Int)
+    nx = size(D.A, 2)
+    return j <= nx ? D.A[i, j] : D.B[i, j - nx]
+end
+
+_frobenius_squared(D::BlockDesign) = sum(abs2, D.A) + sum(abs2, D.B)
+_all_finite(D::BlockDesign) = _all_finite(D.A) && _all_finite(D.B)
+
+# A one-line summary instead of printing every element of a large design.
 function Base.show(io::IO, D::BlockDesign)
     print(io, size(D, 1), "×", size(D, 2), " BlockDesign{", eltype(D),
           "} [A B] with ", size(D.A, 2), " + ", size(D.B, 2), " columns")
@@ -202,7 +191,7 @@ Reusable FISTA solver for the sparse-plus-ridge block objective. CPU dense
 designs materialize `[A B]`; all other designs (CPU sparse, and dense or CSR
 device arrays) use a matrix-free block operator that stores no design copy.
 """
-mutable struct BlockFISTASolver{P,S,T}
+struct BlockFISTASolver{P,S,T}
     problem::P
     base::S
     nx::Int
@@ -241,23 +230,17 @@ function BlockFISTASolver(problem::BlockLassoRidgeProblem, ridge;
     dense_cpu = _host_dense(problem.A) && _host_dense(problem.B)
     combined = dense_cpu ? hcat(problem.A, problem.B) :
                BlockDesign(problem.A, problem.B, problem.b)
+    combined isa BlockDesign && step === :exact &&
+        throw(ArgumentError("step=:exact needs a dense CPU design; use :power or :frobenius for sparse or device matrices"))
     # The two constituent matrices and b were validated by the block problem.
-    base_problem = dense_cpu ?
-                   LassoProblem(combined, problem.b; loss=problem.loss) :
-                   LassoProblem{typeof(combined),typeof(problem.b),
-                                typeof(problem.loss),L1}(
-                       combined, problem.b, :signed, problem.loss, L1())
+    # The ridge block is handled in the gradient and prox hooks below, so the
+    # base problem only carries the design, the data and the loss.
+    base_problem = _unvalidated_lasso_problem(combined, problem.b, :signed,
+                                              problem.loss, L1())
     initial = similar(problem.b, T, nx+nz)
     @views initial[1:nx] .= x_initial
     @views initial[nx+1:end] .= z_initial
-    base_step = if combined isa BlockDesign && step === :frobenius
-        power = sum(abs2, problem.A) + sum(abs2, problem.B)
-        iszero(power) ? one(T) : inv(T(power))
-    else
-        step
-    end
-    base = FISTASolver(base_problem;
-                       step=base_step, stop, x0=initial,
+    base = FISTASolver(base_problem; step, stop, x0=initial,
                        power_iterations, power_safety)
     # A numeric step is interpreted as the step for the full block objective.
     actual_step = step isa Real ? base.step : inv(inv(base.step) + ridge)
@@ -372,39 +355,33 @@ _fista_result(solver::BlockFISTASolver, lambda, converged, reason, iterations,
     _block_result(solver.problem, solver.base.x, solver.nx, lambda,
                   solver.ridge, converged, reason, iterations, diagnostics)
 
-initialize(problem::BlockLassoRidgeProblem, method::FISTA, ridge;
-           x0=nothing, z0=nothing) =
+init(problem::BlockLassoRidgeProblem, method::FISTA, ridge;
+     x0=nothing, z0=nothing) =
     BlockFISTASolver(problem, ridge; step=method.step, stop=method.stop,
                       power_iterations=method.power_iterations,
                       power_safety=method.power_safety, x0, z0)
 
-function solve(problem::BlockLassoRidgeProblem, method::FISTA, lambda, ridge;
-               x0=nothing, z0=nothing)
-    return solve!(initialize(problem, method, ridge; x0, z0), lambda)
+"""
+Smallest sparse-block penalty at which `x = 0` solves the block problem at the
+solver's ridge. Unlike plain LASSO this depends on the ridge block: it is
+`maximum(abs, A'ψ(b - B*z₀))` (signed) or `max(0, maximum(A'ψ(b - B*z₀)))`
+(nonnegative), where `z₀` is the ridge-only fit. `z₀` is computed with the
+solver itself, to the solver's stopping tolerance, and is left in the
+workspace as the warm start for the first path point.
+"""
+function _lambda_max(solver::BlockFISTASolver)
+    p = solver.problem
+    p.penalty isa L1 ||
+        throw(ArgumentError("lambda_grid needs the L1 penalty; the Huber penalty has no zero-solution lambda_max, so pass lambdas explicitly"))
+    # ‖A'ψ(r)‖∞ ≤ ‖A‖_F √(2ℓ(b)) at every point no worse than zero, so the
+    # sparse block is exactly zero at this penalty.
+    certain = sqrt(_frobenius_squared(p.A) * 2 * _loss_value(p.loss, p.b))
+    iszero(certain) && return certain
+    fit = solve!(solver, certain; warm_start=false)
+    fit.converged ||
+        @warn "The ridge-only fit behind lambda_max did not converge; the grid is approximate" stop_reason=fit.stop_reason
+    u = _loss_derivative!(p.loss, p.B * fit.z - p.b)
+    g = adjoint(p.A) * u
+    return p.x_constraint == :signed ? maximum(abs, g) :
+           max(zero(eltype(g)), -minimum(g))
 end
-
-"""Warm-start a sparse-plus-ridge solve over λ values at fixed ridge penalty."""
-function solve_path!(solver::BlockFISTASolver, lambdas;
-                     on_result=nothing, store=true, stop_on_failure=false,
-                     restart=false)
-    values = collect(lambdas)
-    isempty(values) && throw(ArgumentError("lambdas must be nonempty"))
-    foreach(_validate_lambda, values)
-    results = store ? BlockResult[] : nothing
-    for (index, lambda) in enumerate(values)
-        result = solve!(solver, lambda; warm_start=index > 1 || !restart)
-        store && push!(results, result)
-        isnothing(on_result) || on_result(index, result)
-        stop_on_failure && !result.converged && break
-    end
-    return results
-end
-
-function solve_path(problem::BlockLassoRidgeProblem, method::FISTA,
-                    lambdas, ridge; x0=nothing, z0=nothing, kwargs...)
-    solver = initialize(problem, method, ridge; x0, z0)
-    return solve_path!(solver, lambdas; kwargs...)
-end
-
-export BlockLassoRidgeProblem, BlockResult, BlockFISTASolver
-export block_kkt_residual, block_dual_gap

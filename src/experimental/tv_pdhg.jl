@@ -3,8 +3,12 @@
 
 Minimize `½‖Ax-b‖² + λ₁‖x‖₁ + tv_weight*TV(x)` on a column-major 2D
 grid. `constraint=:nonnegative` imposes `x ≥ 0`.
+
+!!! warning "Experimental"
+    CPU dense arrays and the least-squares loss only, with optimality checks
+    that allocate. The interface may change or be removed in a minor release.
 """
-struct TVProblem{MA<:AbstractMatrix,VB<:AbstractVector,T}
+struct TVProblem{MA<:AbstractMatrix,VB<:AbstractVector,T} <: AbstractProblem
     A::MA
     b::VB
     image_size::Tuple{Int,Int}
@@ -61,36 +65,21 @@ function total_variation2d(x::AbstractVector, dims::Tuple{Int,Int};
 end
 
 """Configuration for primal-dual hybrid gradient on TV problems."""
-struct PDHG{S}
+struct PDHG{S,K<:KKTStop}
     step::S
-    stop::KKTStop
+    stop::K
     theta::Float64
 end
 
 function PDHG(; step=:auto, stop=KKTStop(), theta=1.0)
+    stop isa KKTStop || throw(ArgumentError("PDHG stop must be a KKTStop"))
     theta isa Real && isfinite(theta) && 0 <= theta <= 1 ||
         throw(ArgumentError("theta must lie in [0,1]"))
     return PDHG(step, stop, Float64(theta))
 end
 
-"""Owned TV solution and independently evaluated primal-dual conditions."""
-struct TVResult{V,T,D}
-    x::V
-    lambda::T
-    tv_weight::T
-    objective::T
-    residual_norm::T
-    stationarity_residual::T
-    data_dual_residual::T
-    tv_complementarity_gap::T
-    dual_feasibility_residual::T
-    converged::Bool
-    stop_reason::Symbol
-    iterations::Int
-    diagnostics::D
-end
-
-mutable struct TVPDHGSolver{P,V,R,T,S}
+"""Reusable primal-dual solver for `TVProblem` (experimental)."""
+struct TVPDHGSolver{P,V,R,T,S}
     problem::P
     x::V
     xbar::V
@@ -120,17 +109,8 @@ function TVPDHGSolver(problem::TVProblem; step=:auto, stop=KKTStop(),
     problem.constraint == :nonnegative && minimum(x) < 0 &&
         throw(ArgumentError("x0 must be nonnegative"))
     # ‖[A; ∇]‖² ≤ ‖A‖² + 8 on a nearest-neighbor 2D grid.
-    t = if step === :auto
-        T(0.99 / sqrt(_squared_norm_bound(problem.A, problem.b) + 8))
-    elseif step === :exact
-        T(0.99 / sqrt(opnorm(problem.A)^2 + 8))
-    elseif step === :frobenius
-        T(0.99 / sqrt(sum(abs2, problem.A) + 8))
-    elseif step isa Real && isfinite(step) && step > 0
-        T(step)
-    else
-        throw(ArgumentError("step must be :auto, :exact, :frobenius, or positive"))
-    end
+    t = step isa Real ? _gradient_step(problem.A, problem.b, step) :
+        T(0.99 / sqrt(_squared_norm(problem.A, problem.b, step) + 8))
     t > 0 || throw(ArgumentError("step underflowed to zero"))
     return TVPDHGSolver(problem, x, copy(x), similar(x),
                         zeros(T, length(problem.b)), zeros(T, length(x)),
@@ -211,11 +191,14 @@ function _tv_result(solver, lambda, converged, reason, iterations)
     objective = 0.5 * conditions.residual_norm^2 +
                 lambda * sum(abs, x) + p.tv_weight * conditions.tv
     T = promote_type(typeof(objective), typeof(float(lambda)))
-    return TVResult(x, T(lambda), T(p.tv_weight), T(objective),
-                    T(conditions.residual_norm), T(conditions.stationarity),
-                    T(conditions.data_dual), T(conditions.complementarity),
-                    T(conditions.dual_feasibility), converged, reason,
-                    iterations, (step=solver.step, theta=solver.theta))
+    details = (lambda=T(lambda), tv_weight=T(p.tv_weight),
+               stationarity_residual=T(conditions.stationarity),
+               data_dual_residual=T(conditions.data_dual),
+               tv_complementarity_gap=T(conditions.complementarity),
+               dual_feasibility_residual=T(conditions.dual_feasibility))
+    return SolveResult(x, T(objective), T(conditions.residual_norm), converged,
+                       reason, iterations, details,
+                       (step=solver.step, theta=solver.theta))
 end
 
 function solve!(solver::TVPDHGSolver, lambda; warm_start=true)
@@ -259,12 +242,10 @@ function solve!(solver::TVPDHGSolver, lambda; warm_start=true)
     return _tv_result(solver, lambda, false, :maxiter, solver.stop.maxiter)
 end
 
-initialize(problem::TVProblem, method::PDHG; x0=nothing) =
+init(problem::TVProblem, method::PDHG; x0=nothing) =
     TVPDHGSolver(problem; step=method.step, stop=method.stop,
                  theta=method.theta, x0)
 
-function solve(problem::TVProblem, method::PDHG, lambda=0; x0=nothing)
-    return solve!(initialize(problem, method; x0), lambda)
-end
-
-export TVProblem, TVResult, PDHG, TVPDHGSolver, total_variation2d
+# The L1 weight is optional for TV problems.
+solve(problem::TVProblem, method::PDHG; x0=nothing) =
+    solve(problem, method, 0; x0)

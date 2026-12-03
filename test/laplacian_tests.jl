@@ -32,7 +32,7 @@ using Prism
 
     problem = LaplacianLassoProblem(A, [2.0, 0.0, 1.0, 0.0],
                                     (2, 2), 0.1)
-    solver = initialize(problem, FISTA(step=:exact))
+    solver = init(problem, FISTA(step=:exact))
     @test solver.base.stop isa DualGapStop
     first = solve!(solver, 0.2)
     saved = copy(first.x)

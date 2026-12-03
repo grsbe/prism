@@ -1,7 +1,9 @@
 # Grouped cross-validation
 
-`cross_validate` runs a LASSO path separately on each training fold and
-scores held-out observations. The caller controls which rows belong together;
+`cross_validate` runs a path separately on each training fold and
+scores held-out observations. It accepts a `LassoProblem`, a
+`GroupLassoProblem`, or a `BlockLassoRidgeProblem` together with its ridge
+penalty. The caller controls which rows belong together;
 Prism never shuffles timestamps or guesses what a scientifically independent
 group is.
 
@@ -52,3 +54,27 @@ CV path. CV does not refit on all observations: after choosing a ratio,
 compute the full-data `lambda_max`, form that absolute lambda, and run a
 separate full-data solve or path. Keep weighting and units consistent across
 folds and the refit.
+
+## Sparse-plus-ridge block problems
+
+For a block problem, pass the ridge penalty after the method. The sparsity
+penalty is cross-validated at that fixed ridge:
+
+```julia
+problem = BlockLassoRidgeProblem(A, B, b; x_constraint=:nonnegative,
+                                 z_constraint=:signed)
+cv = cross_validate(problem, FISTA(), ridge; fold_ids=folds.fold_ids)
+```
+
+Two things differ from plain LASSO. First, each fold's `lambda_max` is the
+smallest penalty at which the sparse block is empty *given the ridge block*:
+it is computed from the residual of that fold's ridge-only fit, so it depends
+on the ridge and is known only to the method's stopping tolerance. Second,
+the held-out prediction is `A*x + B*z`, so the first ratio scores the
+ridge-only model, not a zero prediction. To choose the ridge as well, call
+`cross_validate` once per ridge value and compare the score curves; ratios
+are relative to a different `lambda_max` for each ridge, so compare the
+absolute `fold_lambdas`, not the ratios.
+
+`GroupLassoProblem` needs no extra argument; its `lambda_max` is the largest
+weighted group norm of the training-fold correlations.

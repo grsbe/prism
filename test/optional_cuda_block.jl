@@ -23,10 +23,22 @@
                        B * (Array(gpu.z) - cpu.z)) < 2e-2
             @test gpu.objective ≈ cpu.objective atol=2e-3 rtol=2e-3
             @test gpu.kkt_ratio < 2e-3
+            # The block lambda grid (ridge-only fit, then lambda_max) and the
+            # automatic path run on the device and agree with the CPU.
+            cpu_grid = lambda_grid(cpu_problem, ridge; method=FISTA(stop=stop),
+                                   n_lambdas=4)
+            gpu_grid = lambda_grid(gpu_problem, ridge; method=FISTA(stop=stop),
+                                   n_lambdas=4)
+            @test gpu_grid isa Vector{Float32}
+            @test gpu_grid ≈ cpu_grid rtol=1e-2
+            gpu_path = solve_path(gpu_problem, FISTA(stop=stop); ridge,
+                                  n_lambdas=4)
+            @test length(gpu_path) == 4 && gpu_path[1].x isa CuArray
+            @test all(iszero, Array(gpu_path[1].x))
         end
     end
     problem = BlockLassoRidgeProblem(CuArray(A), CuArray(B), CuArray(b))
-    solver = initialize(problem, FISTA(step=:auto), ridge)
+    solver = init(problem, FISTA(step=:auto), ridge)
     path = solve_path!(solver, Float32[0.4, 0.2, 0.1])
     @test length(path) == 3
     @test all(r -> r.converged && r.x isa CuArray, path)
@@ -46,12 +58,12 @@ end
                     CUDA.CUSPARSE.CuSparseMatrixCSR(sparse(M)) : CuArray(M)
         problem = BlockLassoRidgeProblem(to_gpu(A), to_gpu(B), CuArray(b);
                                          constraint)
-        solver = initialize(problem, FISTA(stop=DualGapStop(tol=1e-6,
+        solver = init(problem, FISTA(stop=DualGapStop(tol=1e-6,
                                                             maxiter=50_000)),
                             ridge)
         # No design copy on the device: dense and CSR are both matrix-free.
         @test solver.base.problem.A isa Prism.BlockDesign
-        sparse_design || @test (CUDA.@allocated initialize(
+        sparse_design || @test (CUDA.@allocated init(
             problem, FISTA(stop=DualGapStop(maxiter=10)), ridge)) <
                                 (sizeof(A) + sizeof(B)) ÷ 10
         result = solve!(solver, lambda)
@@ -74,7 +86,7 @@ end
         @test (CUDA.@allocated check()) <= matvec_bytes + 1024
         # Per iteration, a whole solve allocates no more than its gradient.
         function solve_bytes(maxiter)
-            fresh = initialize(problem, FISTA(stop=DualGapStop(tol=1e-14,
+            fresh = init(problem, FISTA(stop=DualGapStop(tol=1e-14,
                                                                maxiter=maxiter)),
                                ridge)
             return CUDA.@allocated solve!(fresh, lambda)

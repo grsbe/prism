@@ -22,9 +22,9 @@ stop = KKTStop(atol=0, rtol=0, maxiter=iterations,
 
 # Same step and data for both devices; construction/JIT/warmup are not timed.
 cpu_problem = LassoProblem(A, b)
-cpu = initialize(cpu_problem, FISTA(step=:power, stop=stop))
+cpu = init(cpu_problem, FISTA(step=:power, stop=stop))
 gpu_problem = LassoProblem(CuArray(A), CuArray(b))
-gpu = initialize(gpu_problem, FISTA(step=cpu.step, stop=stop))
+gpu = init(gpu_problem, FISTA(step=cpu.step, stop=stop))
 solve!(cpu, lambda; warm_start=false)
 CUDA.@sync solve!(gpu, lambda; warm_start=false)
 

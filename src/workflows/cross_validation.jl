@@ -47,16 +47,42 @@ end
 _cv_rmse(prediction, observed, _) =
     norm(prediction - observed) / sqrt(length(observed))
 
-"""
-    cross_validate(problem::LassoProblem, method; fold_ids,
-                   lambda_ratios=..., score=_cv_rmse)
+# What cross-validation needs from a problem family: the rows of a fold as a
+# problem of the same kind, and the prediction of a fit for held-out rows.
+_cv_rows(p::LassoProblem, rows) =
+    LassoProblem(p.A[rows, :], p.b[rows]; constraint=p.constraint,
+                 loss=p.loss, penalty=p.penalty)
+_cv_rows(p::GroupLassoProblem, rows) =
+    GroupLassoProblem(p.A[rows, :], p.b[rows], p.groups;
+                      constraint=p.constraint, weights=p.weights, loss=p.loss)
+_cv_rows(p::BlockLassoRidgeProblem, rows) =
+    BlockLassoRidgeProblem(p.A[rows, :], p.B[rows, :], p.b[rows];
+                           x_constraint=p.x_constraint,
+                           z_constraint=p.z_constraint, loss=p.loss,
+                           penalty=p.penalty)
 
-Grouped K-fold CV for a signed or nonnegative LASSO with the L1 penalty
-(the Huber penalty is rejected). The caller supplies fold
-IDs (or obtains them from `ordered_group_folds`); Prism never randomly
-splits observations. For each training fold, compute its own zero-solution
-`lambda_max`, then solve the *same descending lambda/lambda_max ratios* with
-warm starts. The default score is held-out RMSE in the units of `problem.b`.
+_cv_predict(heldout, fit) = heldout.A * fit.x
+_cv_predict(heldout::BlockLassoRidgeProblem, fit) =
+    heldout.A * fit.x + heldout.B * fit.z
+
+_cv_has_lambda_max(p) = p.penalty isa L1
+_cv_has_lambda_max(::GroupLassoProblem) = true
+
+"""
+    cross_validate(problem, method; fold_ids, lambda_ratios=..., score=...)
+    cross_validate(problem::BlockLassoRidgeProblem, method, ridge; ...)
+
+Grouped K-fold CV over the sparsity penalty for a `LassoProblem`, a
+`GroupLassoProblem` or, at a fixed `ridge`, a `BlockLassoRidgeProblem`, each
+signed or nonnegative with the L1 penalty (the Huber penalty is rejected).
+The caller supplies fold IDs (or obtains them from `ordered_group_folds`);
+Prism never randomly splits observations. For each training fold, compute its
+own zero-solution `lambda_max`, then solve the *same descending
+lambda/lambda_max ratios* with warm starts. For a block problem `lambda_max`
+depends on the ridge-only fit of that fold, and the held-out prediction is
+`A*x + B*z`. To choose the ridge penalty as well, call this once per ridge.
+
+The default score is held-out RMSE in the units of `problem.b`.
 A custom `score(prediction, observed, validation_rows)` must return one finite
 number to minimize; it can use `validation_rows` to evaluate raw-unit errors
 when the fitted problem was whitened.
@@ -68,13 +94,15 @@ one SE of the best. Only ratios that converged in **every** fold are eligible
 for selection. Both indices are `nothing` if none qualify. An unconverged
 fold's score is still retained for diagnosis, not treated as a valid model.
 """
-function cross_validate(problem::LassoProblem, method::Union{FISTA,ADMM};
+function cross_validate(problem::Union{LassoProblem,GroupLassoProblem,
+                                       BlockLassoRidgeProblem},
+                        method::Union{FISTA,ADMM}, init_args...;
                         fold_ids,
                         lambda_ratios=exp.(range(0.0,
                                                 log(DEFAULT_LASSO_PATH_MIN_RATIO);
                                                 length=DEFAULT_LASSO_PATH_POINTS)),
                         score=_cv_rmse)
-    problem.penalty isa L1 ||
+    _cv_has_lambda_max(problem) ||
         throw(ArgumentError("cross_validate needs the L1 penalty: its lambda ratios are relative to each fold's zero-solution lambda_max, which the Huber penalty does not have"))
     ids, n_folds = _validated_cv_folds(fold_ids, length(problem.b))
     ratios = collect(lambda_ratios)
@@ -93,24 +121,20 @@ function cross_validate(problem::LassoProblem, method::Union{FISTA,ADMM};
         training = findall(!=(fold), ids)
         validation = findall(==(fold), ids)
         validation_counts[fold] = length(validation)
-        train_problem = LassoProblem(problem.A[training, :],
-                                     problem.b[training];
-                                     constraint=problem.constraint,
-                                     loss=problem.loss,
-                                     penalty=problem.penalty)
-        lambda_max = first(lambda_grid(train_problem; n_lambdas=2))
+        solver = init(_cv_rows(problem, training), method, init_args...)
+        # For a block problem this also leaves the ridge-only fit in the
+        # workspace, which is the solution at the first ratio.
+        lambda_max = _lambda_max(solver)
         lambda_max > 0 ||
             throw(ArgumentError("fold $fold has lambda_max=0; a positive normalized path is undefined"))
         fold_lambda_max[fold] = Float64(lambda_max)
         lambdas = lambda_max .* ratios
         fold_lambdas[:, fold] .= lambdas
-        solver = initialize(train_problem, method)
-        heldout_A = problem.A[validation, :]
-        observed = problem.b[validation]
-        solve_path!(solver, lambdas; store=false, restart=true,
+        heldout = _cv_rows(problem, validation)
+        solve_path!(solver, lambdas; store=false,
                     on_result=(index, fit) -> begin
-                        prediction = heldout_A * fit.x
-                        value = score(prediction, observed, validation)
+                        prediction = _cv_predict(heldout, fit)
+                        value = score(prediction, heldout.b, validation)
                         value isa Real && isfinite(value) ||
                             throw(ArgumentError("score must return a finite real number"))
                         fold_scores[index, fold] = Float64(value)
@@ -135,5 +159,3 @@ function cross_validate(problem::LassoProblem, method::Union{FISTA,ADMM};
             validation_counts, mean_scores, median_scores, se_scores,
             all_converged, best_index, one_se_index)
 end
-
-export ordered_group_folds, cross_validate

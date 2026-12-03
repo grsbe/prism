@@ -138,7 +138,7 @@ function main()
     b = load_single("y_noisy_SNR30.jld2")
     base_grid, lambda_max = initial_grid(A, b)
     mkpath(OUT_DIR)
-    cpu_solver = initialize(LassoProblem(A, b; constraint=:nonnegative),
+    cpu_solver = init(LassoProblem(A, b; constraint=:nonnegative),
                             FISTA(step=:power))
     step = cpu_solver.step
     device_name = CUDA.name(CUDA.device())
@@ -169,13 +169,13 @@ function main()
 
     Ag = CuArray(A)
     bg = CuArray(b)
-    dense_solver = initialize(
+    dense_solver = init(
         LassoProblem(Ag, bg; constraint=:nonnegative), FISTA(step=step))
     _, dense_coefficients, _ =
         solve_variant("gpu_$(device_label)_dense", dense_solver, lambdas, lambda_max;
                       gpu=true)
     Acsr = CUDA.CUSPARSE.CuSparseMatrixCSR(sparse(A))
-    csr_solver = initialize(
+    csr_solver = init(
         LassoProblem(Acsr, bg; constraint=:nonnegative), FISTA(step=step))
     _, csr_coefficients, _ =
         solve_variant("gpu_$(device_label)_csr", csr_solver, lambdas, lambda_max;

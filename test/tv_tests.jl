@@ -27,7 +27,7 @@ using Prism
     end
 
     problem = TVProblem(A, [1.5, -0.3, 0.8, 0.1], (2, 2), 0.03)
-    solver = initialize(problem, PDHG(stop=stop))
+    solver = init(problem, PDHG(stop=stop))
     first = solve!(solver, 0.12)
     saved = copy(first.x)
     solve!(solver, 0.08)

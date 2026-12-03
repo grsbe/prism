@@ -28,11 +28,11 @@ function main()
     baseline = original["coefficients"]
     1 <= START_INDEX <= length(lambdas) || error("invalid start index")
     # Use the identical step as the original full path.
-    step = initialize(LassoProblem(A, b; constraint=:nonnegative),
+    step = init(LassoProblem(A, b; constraint=:nonnegative),
                       FISTA(step=:power)).step
     Ag = CUDA.CUSPARSE.CuSparseMatrixCSR(sparse(A))
     bg = CuArray(b)
-    solver = initialize(LassoProblem(Ag, bg; constraint=:nonnegative),
+    solver = init(LassoProblem(Ag, bg; constraint=:nonnegative),
                         FISTA(step=step, stop=STOP);
                         x0=CuArray(baseline[:, START_INDEX]))
     println("GPU=", CUDA.name(CUDA.device()), " step=", step,

@@ -2,13 +2,13 @@
     FISTASolver(problem; step=:auto, stop=DualGapStop(), x0=nothing)
 
 Reusable FISTA workspace. `:auto` uses an exact spectral norm only for CPU
-dense matrices with at most 250,000 elements; larger/device matrices use a
-power estimate. `:power` is fast but not a certified upper bound. The optional
-`:frobenius` step is conservative because the spectral norm is no greater than
-the Frobenius norm. The same matrix-vector implementation works on compatible
+dense matrices with at most `EXACT_NORM_MAX_ELEMENTS` (250,000) elements;
+larger/device matrices use a power estimate. `:power` is fast but not a
+certified upper bound. The optional `:frobenius` step is conservative because
+the spectral norm is no greater than the Frobenius norm. The same matrix-vector implementation works on compatible
 device arrays without a hard CUDA dependency.
 """
-mutable struct FISTASolver{P,V,R,T,S}
+struct FISTASolver{P,V,R,T,S}
     problem::P
     x::V
     y::V
@@ -18,42 +18,6 @@ mutable struct FISTASolver{P,V,R,T,S}
     residual::R
     step::T
     stop::S
-end
-
-function _power_step(A, b; iterations=50, safety=1.2)
-    iterations isa Integer && iterations > 0 ||
-        throw(ArgumentError("power iterations must be positive"))
-    safety > 1 || throw(ArgumentError("power safety must exceed 1"))
-    T = eltype(b)
-    v = similar(b, T, size(A, 2))
-    fill!(v, inv(sqrt(T(length(v)))))
-    Av = similar(b, T, size(A, 1))
-    AtAv = similar(b, T, size(A, 2))
-    for _ in 1:iterations
-        mul!(Av, A, v)
-        mul!(AtAv, adjoint(A), Av)
-        magnitude = norm(AtAv)
-        if iszero(magnitude)
-            iszero(norm(A)) && return one(T)
-            throw(ArgumentError("power start lies in nullspace; pass an explicit step"))
-        end
-        @. v = AtAv / magnitude
-    end
-    mul!(Av, A, v)
-    return inv(T(safety) * norm(Av)^2)
-end
-
-"""
-Squared spectral norm of `A` for step-size bounds: exact for CPU dense
-matrices with at most 250,000 elements, otherwise the power estimate with
-its safety factor (the same rule as `FISTASolver(step=:auto)`).
-"""
-function _squared_norm_bound(A, b)
-    if A isa StridedMatrix && length(A) <= 250_000
-        return opnorm(A)^2
-    end
-    iszero(norm(A)) && return zero(real(eltype(A)))
-    return inv(_power_step(A, b))
 end
 
 function FISTASolver(problem::LassoProblem; step=:auto, stop=DualGapStop(),
@@ -71,23 +35,8 @@ function FISTASolver(problem::LassoProblem; step=:auto, stop=DualGapStop(),
     if problem.constraint == :nonnegative && minimum(x) < 0
         throw(ArgumentError("x0 must be nonnegative"))
     end
-    chosen = step === :auto ?
-             (problem.A isa StridedMatrix && length(problem.A) <= 250_000 ?
-              :exact : :power) : step
-    t = if chosen === :exact
-        lipschitz = opnorm(problem.A)^2
-        iszero(lipschitz) ? one(T) : inv(T(lipschitz))
-    elseif chosen === :power
-        _power_step(problem.A, problem.b;
-                    iterations=power_iterations, safety=power_safety)
-    elseif chosen === :frobenius
-        lipschitz = sum(abs2, problem.A)
-        iszero(lipschitz) ? one(T) : inv(T(lipschitz))
-    elseif chosen isa Real && isfinite(chosen) && chosen > 0
-        T(chosen)
-    else
-        throw(ArgumentError("step must be :auto, :exact, :power, :frobenius, or positive"))
-    end
+    t = _gradient_step(problem.A, problem.b, step; power_iterations,
+                       power_safety)
     return FISTASolver(problem, x, copy(x), similar(x), similar(x), similar(x),
                        similar(problem.b), t, stop)
 end

@@ -70,14 +70,14 @@ using Prism
         rng = MersenneTwister(6)
         A = randn(rng, 600, 900)            # 540,000 elements: above the exact-norm limit
         b = randn(rng, 600)
-        automatic = initialize(TVProblem(A, b, (30, 30), 0.1), PDHG())
-        exact = initialize(TVProblem(A, b, (30, 30), 0.1), PDHG(step=:exact))
+        automatic = init(TVProblem(A, b, (30, 30), 0.1), PDHG())
+        exact = init(TVProblem(A, b, (30, 30), 0.1), PDHG(step=:exact))
         @test automatic.step <= exact.step              # the estimate is safe
         @test automatic.step >= 0.8 * exact.step        # and not needlessly small
         small = randn(rng, 20, 16)
-        @test initialize(TVProblem(small, randn(rng, 20), (4, 4), 0.1), PDHG()).step ==
-              initialize(TVProblem(small, randn(rng, 20), (4, 4), 0.1), PDHG(step=:exact)).step
-        constrained = initialize(ConstrainedLassoProblem(A, b, 5.0), ADMM())
+        @test init(TVProblem(small, randn(rng, 20), (4, 4), 0.1), PDHG()).step ==
+              init(TVProblem(small, randn(rng, 20), (4, 4), 0.1), PDHG(step=:exact)).step
+        constrained = init(ConstrainedLassoProblem(A, b, 5.0), ADMM())
         @test 0.8 * inv(opnorm(A)^2) <= constrained.mapping_step <= inv(opnorm(A)^2)
     end
 end

@@ -30,7 +30,7 @@ function main()
     problem = LassoProblem(CUDA.CUSPARSE.CuSparseMatrixCSR(sparse(A)), CuArray(b);
                            constraint=:nonnegative)
     stop = GradientMappingStop(atol=0, rtol=1e-3, maxiter=10_000)
-    solver = initialize(problem, FISTA(step=127.87471066504979, stop=stop))
+    solver = init(problem, FISTA(step=127.87471066504979, stop=stop))
     mkpath(OUT)
     vectors = Vector{Float64}[]
     rows = Tuple[]

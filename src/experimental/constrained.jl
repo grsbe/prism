@@ -4,8 +4,12 @@
 Minimize ½‖Ax-b‖² subject to ‖x‖₁ ≤ radius. With
 `constraint=:nonnegative`, also require x ≥ 0. This is an L1-ball
 constraint, not the penalized problem with λ = radius.
+
+!!! warning "Experimental"
+    CPU dense arrays and the least-squares loss only, with optimality checks
+    that allocate. The interface may change or be removed in a minor release.
 """
-struct ConstrainedLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T}
+struct ConstrainedLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T} <: AbstractProblem
     A::MA
     b::VB
     radius::T
@@ -18,19 +22,6 @@ function ConstrainedLassoProblem(A::AbstractMatrix, b::AbstractVector,
     radius isa Real && isfinite(radius) && radius >= 0 ||
         throw(ArgumentError("radius must be finite and nonnegative"))
     return ConstrainedLassoProblem(A, b, eltype(b)(radius), constraint)
-end
-
-"""Owned constrained-solve result; optimality is the projected-gradient mapping."""
-struct ConstrainedResult{V,T,D}
-    x::V
-    radius::T
-    objective::T
-    residual_norm::T
-    optimality_residual::T
-    converged::Bool
-    stop_reason::Symbol
-    iterations::Int
-    diagnostics::D
 end
 
 function _project_l1_ball!(out::AbstractVector, v::AbstractVector,
@@ -58,6 +49,12 @@ function _project_l1_ball!(out::AbstractVector, v::AbstractVector,
         @. out = max(v - threshold, zero(eltype(out)))
     else
         @. out = sign(v) * max(abs(v) - threshold, zero(eltype(out)))
+    end
+    # Rounding in the threshold can leave the result marginally outside the
+    # ball for long vectors; pull it back so later feasibility checks pass.
+    total = sum(abs, out)
+    if total > radius * (1 + 8 * eps(typeof(total)))
+        out .*= radius / total
     end
     return out
 end
@@ -114,9 +111,9 @@ function _constrained_result(problem, x, converged, reason, iterations,
     residual = norm(problem.A * owned - problem.b)
     mapping = constrained_optimality_residual(problem, owned; step)
     T = promote_type(typeof(residual), typeof(problem.radius))
-    return ConstrainedResult(owned, T(problem.radius), T(0.5 * residual^2),
-                             T(residual), T(mapping), converged, reason,
-                             iterations, diagnostics)
+    details = (radius=T(problem.radius), optimality_residual=T(mapping))
+    return SolveResult(owned, T(0.5 * residual^2), T(residual), converged,
+                       reason, iterations, details, diagnostics)
 end
 
 """Reusable FISTA workspace for an L1-ball constrained least-squares problem."""
@@ -199,10 +196,11 @@ function _fista_result(solver::ConstrainedFISTASolver, lambda, converged,
 end
 
 """Reusable CPU ADMM workspace for an L1-ball constrained least-squares problem."""
-struct ConstrainedADMMSolver{P,S,T}
+struct ConstrainedADMMSolver{P,S,T,U}
     problem::P
     base::S
     mapping_step::T
+    tolerance::U        # of the stop rule's certificate, fixed by the data
 end
 
 function ConstrainedADMMSolver(problem::ConstrainedLassoProblem;
@@ -216,99 +214,54 @@ function ConstrainedADMMSolver(problem::ConstrainedLassoProblem;
     base = ADMMSolver(LassoProblem(problem.A, problem.b;
                                    constraint=problem.constraint);
                       rho, stop, x0, feasibility_atol, feasibility_rtol)
-    t = inv(max(opnorm(problem.A)^2, 1))
-    return ConstrainedADMMSolver(problem, base, t)
+    t = inv(max(_squared_norm(problem.A, problem.b), 1))
+    tolerance = stop isa DualGapStop ? _dual_gap_tolerance(problem.b, stop) :
+                _constrained_tolerance(problem, stop)
+    return ConstrainedADMMSolver(problem, base, t, tolerance)
 end
 
-function solve!(solver::ConstrainedADMMSolver; warm_start=true)
+# The constrained problem has no penalty; `nothing` stands in for lambda.
+solve!(solver::ConstrainedADMMSolver; warm_start=true) =
+    _admm_solve!(solver, nothing; warm_start)
+
+_admm_base(solver::ConstrainedADMMSolver) = solver.base
+
+function _admm_z_step!(solver::ConstrainedADMMSolver, lambda)
     p, base = solver.problem, solver.base
-    if !warm_start
-        fill!(base.z, zero(eltype(base.z)))
-        fill!(base.u, zero(eltype(base.u)))
-    end
-    tolerance = base.stop isa DualGapStop ?
-                _dual_gap_tolerance(p.b, base.stop) :
-                _constrained_tolerance(p, base.stop)
+    @. base.q = base.x + base.u
+    _project_l1_ball!(base.z, base.q, p.radius, p.constraint == :nonnegative)
+    return nothing
+end
+
+function _admm_certificate(solver::ConstrainedADMMSolver, lambda)
+    p, base = solver.problem, solver.base
     if base.stop isa DualGapStop
         gap = constrained_dual_gap(p, base.z)
-        if gap <= tolerance
-            return _constrained_result(p, base.z, true, :dual_gap, 0,
-                                       (primal_residual=zero(base.rho),
-                                        dual_residual=zero(base.rho),
-                                        rho=base.rho, dual_gap=gap);
-                                       step=solver.mapping_step)
-        end
-    else
-        mapping = constrained_optimality_residual(p, base.z;
-                                                   step=solver.mapping_step)
-        if mapping <= tolerance
-            return _constrained_result(p, base.z, true, :optimality, 0,
-                                       (primal_residual=zero(base.rho),
-                                        dual_residual=zero(base.rho),
-                                        rho=base.rho); step=solver.mapping_step)
-        end
+        return gap <= solver.tolerance, :dual_gap, (dual_gap=gap,)
     end
-    primal = oftype(base.rho, Inf)
-    dual = oftype(base.rho, Inf)
-    for iteration in 1:base.stop.maxiter
-        _admm_x_step!(base)
-        copyto!(base.z_previous, base.z)
-        @. base.q = base.x + base.u
-        _project_l1_ball!(base.z, base.q, p.radius,
-                          p.constraint == :nonnegative)
-        @. base.u = base.u + base.x - base.z
-        if iteration % base.stop.check_every == 0 ||
-           iteration == base.stop.maxiter
-            primal = norm(base.x - base.z)
-            dual = base.rho * norm(base.z - base.z_previous)
-            primal_tol = sqrt(length(base.z)) * base.feasibility_atol +
-                         base.feasibility_rtol * max(norm(base.x), norm(base.z))
-            dual_tol = sqrt(length(base.z)) * base.feasibility_atol +
-                       base.feasibility_rtol * base.rho * norm(base.u)
-            if primal <= primal_tol && dual <= dual_tol
-                if base.stop isa DualGapStop
-                    gap = constrained_dual_gap(p, base.z)
-                    if gap <= tolerance
-                        return _constrained_result(p, base.z, true,
-                            :feasibility_and_dual_gap, iteration,
-                            (primal_residual=primal, dual_residual=dual,
-                             rho=base.rho, dual_gap=gap);
-                            step=solver.mapping_step)
-                    end
-                else
-                    mapping = constrained_optimality_residual(p, base.z;
-                                                               step=solver.mapping_step)
-                    if mapping <= tolerance
-                        return _constrained_result(p, base.z, true,
-                            :feasibility_and_optimality, iteration,
-                            (primal_residual=primal, dual_residual=dual,
-                             rho=base.rho); step=solver.mapping_step)
-                    end
-                end
-            end
-        end
-    end
-    return _constrained_result(p, base.z, false, :maxiter,
-                               base.stop.maxiter,
-                               (primal_residual=primal, dual_residual=dual,
-                                rho=base.rho); step=solver.mapping_step)
+    mapping = constrained_optimality_residual(p, base.z;
+                                               step=solver.mapping_step)
+    return mapping <= solver.tolerance, :optimality, (;)
 end
 
-initialize(problem::ConstrainedLassoProblem, method::FISTA; x0=nothing) =
+_admm_diagnostics(solver::ConstrainedADMMSolver, primal, dual) =
+    (primal_residual=primal, dual_residual=dual, rho=solver.base.rho)
+
+_admm_result(solver::ConstrainedADMMSolver, lambda, converged, reason,
+             iterations, diagnostics) =
+    _constrained_result(solver.problem, solver.base.z, converged, reason,
+                        iterations, diagnostics; step=solver.mapping_step)
+
+init(problem::ConstrainedLassoProblem, method::FISTA; x0=nothing) =
     ConstrainedFISTASolver(problem; step=method.step, stop=method.stop, x0,
                             power_iterations=method.power_iterations,
                             power_safety=method.power_safety)
 
-initialize(problem::ConstrainedLassoProblem, method::ADMM; x0=nothing) =
+init(problem::ConstrainedLassoProblem, method::ADMM; x0=nothing) =
     ConstrainedADMMSolver(problem; rho=method.rho, stop=method.stop, x0,
                            feasibility_atol=method.feasibility_atol,
                            feasibility_rtol=method.feasibility_rtol)
 
-function solve(problem::ConstrainedLassoProblem, method::Union{FISTA,ADMM};
-               x0=nothing)
-    return solve!(initialize(problem, method; x0))
-end
-
-export ConstrainedLassoProblem, ConstrainedResult
-export ConstrainedFISTASolver, ConstrainedADMMSolver
-export constrained_optimality_residual, constrained_dual_gap
+# The constrained problem has no penalty, so `solve` takes no lambda.
+solve(problem::ConstrainedLassoProblem, method::Union{FISTA,ADMM};
+      x0=nothing) = solve!(init(problem, method; x0))

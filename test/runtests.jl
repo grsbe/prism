@@ -68,7 +68,6 @@ using Prism
         @test solve(constrained, FISTA(stop=stop)).converged
         @test FISTA().stop isa DualGapStop
         @test FISTASolver(LassoProblem(A, b)).stop isa DualGapStop
-        @test LassoFISTASolver(A, b).stop isa DualGapStop
         @test_throws ArgumentError GradientMappingStop(warn_optimality_ratio=-1)
         loose = GradientMappingStop(rtol=1.0, warn_optimality_ratio=0.1)
         bad = @test_logs (:warn, r"large final optimality") solve(
@@ -341,45 +340,6 @@ using Prism
         @test isnothing(unfinished.best_index)
         @test isnothing(unfinished.one_se_index)
     end
-
-    @testset "compatibility surface" begin
-        A = Matrix{Float64}(I, 2, 2)
-        b = [1.0, -1.0]
-        @test lasso_fista(A, b, 0.2) ≈ [0.8, -0.8]
-        @test nonnegative_lasso_fista(A, b, 0.2) ≈ [0.8, 0.0]
-        @test lasso_admm(A, b, 0.2) ≈ [0.8, -0.8] atol=1e-4
-        @test lasso_admm(A, b, 0.2; return_info=true).stop_reason ==
-              :feasibility_and_dual_gap
-        @test lasso_admm(A, b, 0.2; reltol=1e-6,
-                         return_info=true).stop_reason ==
-              :feasibility_and_kkt
-        info = lasso_fista(A, b, 0.2; return_info=true)
-        @test info.converged && info.kkt_residual < 1e-4
-        @test info.stop_reason == :dual_gap
-        @test info.kkt_ratio < 1e-4
-        @test lasso_fista(A, b, 0.2;
-                          reltol=1e-5, return_info=true).stop_reason ==
-              :gradient_mapping
-        legacy = LassoFISTASolver(A, b; step=1.0)
-        r1 = lasso_fista(legacy, 0.5; return_info=true)
-        saved = copy(r1.x)
-        r2 = lasso_fista(legacy, 0.2; warm_start=true,
-                         return_info=true)
-        @test r1.x == saved
-        @test r1.x != r2.x
-        @test r1.stop_reason == :dual_gap
-        legacy_mapped = lasso_fista(legacy, 0.1;
-                                    reltol=1e-5, warm_start=true,
-                                    return_info=true)
-        @test legacy_mapped.stop_reason == :gradient_mapping
-        @test lasso_fista(legacy, 0.05; warm_start=true,
-                          return_info=true).stop_reason == :dual_gap
-        legacy_admm = LassoADMMSolver(A, b)
-        @test legacy_admm.stop isa DualGapStop
-        @test lasso_admm(legacy_admm, 0.2) ≈ [0.8, -0.8] atol=1e-4
-        @test nonnegative_lasso_admm(legacy_admm, 0.2;
-                                     warm_start=true) ≈ [0.8, 0.0] atol=1e-4
-    end
 end
 
 include("group_lasso.jl")
@@ -390,3 +350,6 @@ include("huber_loss.jl")
 include("review_fixes.jl")
 include("workspace_checks.jl")
 include("gibbs_posterior.jl")
+include("api_and_results.jl")
+include("block_workflows.jl")
+include("quality.jl")

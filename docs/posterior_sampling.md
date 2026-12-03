@@ -122,13 +122,42 @@ coefficient reached only 12 % ($m=1500$) and 3 to 13 % ($m=6000$). `rhat`
 stayed below 1.03 in all cases. Always check `ess` for the coefficients that
 matter.
 
+## Sparse-plus-ridge block model
+
+For a `BlockLassoRidgeProblem` the sampled distribution is
+
+$$
+p(x,z\mid b)\propto\exp\!\Big(-\big(\tfrac12\|Ax+Bz-b\|^2+\lambda\|x\|_1
++\tfrac{\gamma}{2}\|z\|^2\big)/\sigma^2\Big),
+$$
+
+with each block restricted to nonnegative values where the problem says so.
+The ridge block therefore has a normal prior with variance $\sigma^2/\gamma$,
+and $\gamma$ must be positive.
+
+```julia
+problem = BlockLassoRidgeProblem(A, B, b; x_constraint=:nonnegative,
+                                 z_constraint=:signed)
+fit = solve(problem, FISTA(), lambda, ridge)
+samples = sample_posterior(problem, fit)       # or (problem, lambda, ridge)
+posterior_mean(samples).x; posterior_std(samples).z
+credible_interval(samples).lower.x
+samples.rhat.x; samples.ess.z
+```
+
+The sampler is the same coordinate Gibbs sweep over all columns of `[A B]`;
+a ridge coefficient is drawn from a (truncated) normal instead of the
+two-sided density of a sparse coefficient. Everything said above about
+mixing, thinning and the diagnostics applies, and the draws are conditional
+on $\lambda$, $\gamma$ and `noise_variance`.
+
 ## Limits
 
 - Least-squares loss and L1 penalty only; the Huber loss and Huber penalty
   are rejected. $\lambda$ must be positive.
 - CPU `Float64` only, with a `Matrix` or a `SparseMatrixCSC`. GPU arrays and
   `Float32` are rejected.
-- Only `LassoProblem`. Group, block, L1-ball, graph-Laplacian and TV problems
-  have no sampler.
+- Only `LassoProblem` and `BlockLassoRidgeProblem`. Group, L1-ball,
+  graph-Laplacian and TV problems have no sampler.
 - Not included: selecting $\lambda$, estimating `noise_variance`, correlated
   noise (whiten first), and parallel chains.

@@ -175,7 +175,7 @@ $\mathrm{atol}+\mathrm{rtol}\max(\|A^\top b\|_2,1)$; there is **no** λ to
 divide by. Constrained ADMM additionally checks the primal and dual residuals
 above. Its default also requires a returned-point constrained dual gap;
 explicit `KKTStop` instead uses the projected-gradient test.
-`ConstrainedResult.optimality_residual` reports $r_C$.
+The result's `optimality_residual` reports $r_C$.
 
 ## Sparse-plus-ridge and Laplacian models
 
@@ -218,7 +218,7 @@ nonnegative orthant. At the returned $x$, Prism evaluates four conditions:
    have magnitude at most $\lambda_{\rm TV}$), with tolerance
    $\mathrm{atol}+\mathrm{rtol}\,\lambda_{\rm TV}$.
 
-`TVResult` reports all four residuals separately. A small iterate change by
+The result reports all four residuals separately. A small iterate change by
 itself never sets `converged=true`.
 
 ## Interpretation

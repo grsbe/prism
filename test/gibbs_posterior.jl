@@ -90,9 +90,9 @@ end
         for signed in (true, false)
             gram = Prism._GibbsWork(A, b, 1.0, 0.25, signed)
             @test gram.gram_form
-            residual = Prism._GibbsWork(A, b, 1.0, 0.25, signed,
-                                        gram.column_squares, false,
-                                        zeros(0, 0))
+            residual = Prism._GibbsWork(A, b, gram.l1, gram.ridge, 0.25,
+                                        gram.signed, gram.column_squares,
+                                        false, zeros(0, 0))
             sparse_work = Prism._GibbsWork(sparse(A), b, 1.0, 0.25, signed)
             @test !sparse_work.gram_form
             runs = [Prism._gibbs_chain(Xoshiro(seed), work, zeros(8);

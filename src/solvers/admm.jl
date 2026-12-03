@@ -1,3 +1,14 @@
+# The single ADMM iteration shared by the penalized and the L1-ball solver.
+#
+# A solver type takes part by defining these hooks:
+#   _admm_base(solver)             -> the ADMMSolver holding x, z, u, the
+#                                     cached factorization and the stop rule
+#   _admm_z_step!(solver, lambda)  write the z-update (prox of x + u) into z
+#   _admm_certificate(solver, lambda) -> (passed, reason, diagnostics): the
+#                                     optimality test at the returned point z
+#   _admm_diagnostics(solver, primal, dual) -> NamedTuple for the result
+#   _admm_result(solver, lambda, converged, reason, iterations, diagnostics)
+
 """
     ADMMSolver(problem; rho=1, stop=DualGapStop(), feasibility_atol=1e-8,
                feasibility_rtol=1e-4)
@@ -8,7 +19,7 @@ life of the solver because its factorization is cached. A result converges
 only when primal and dual residuals pass their tests, and a returned-point
 dual gap passes (or KKT for the zero-penalty fallback).
 """
-mutable struct ADMMSolver{P,V,F,T}
+struct ADMMSolver{P,V,F,T,S<:Union{DualGapStop,KKTStop}}
     problem::P
     x::V
     z::V
@@ -19,7 +30,7 @@ mutable struct ADMMSolver{P,V,F,T}
     factor::F
     wide::Bool
     rho::T
-    stop::Union{DualGapStop,KKTStop}
+    stop::S
     feasibility_atol::T
     feasibility_rtol::T
 end
@@ -71,13 +82,71 @@ function _admm_x_step!(solver::ADMMSolver)
     return nothing
 end
 
-function _admm_diagnostics(solver, primal, dual)
-    return (primal_residual=primal, dual_residual=dual, rho=solver.rho,
-            feasibility_atol=solver.feasibility_atol,
-            feasibility_rtol=solver.feasibility_rtol)
+function _admm_solve!(solver, lambda; warm_start=true)
+    base = _admm_base(solver)
+    ρ, stop = base.rho, base.stop
+    if !warm_start
+        fill!(base.z, zero(eltype(base.z)))
+        fill!(base.u, zero(eltype(base.u)))
+    end
+    passed, reason, certificate = _admm_certificate(solver, lambda)
+    if passed
+        diagnostics = merge(_admm_diagnostics(solver, zero(ρ), zero(ρ)),
+                            certificate)
+        return _admm_result(solver, lambda, true, reason, 0, diagnostics)
+    end
+    primal = oftype(ρ, Inf)
+    dual = oftype(ρ, Inf)
+    for iteration in 1:stop.maxiter
+        _admm_x_step!(base)
+        copyto!(base.z_previous, base.z)
+        _admm_z_step!(solver, lambda)
+        @. base.u = base.u + base.x - base.z
+
+        if iteration % stop.check_every == 0 || iteration == stop.maxiter
+            primal = norm(base.x - base.z)
+            dual = ρ * norm(base.z - base.z_previous)
+            primal_tol = sqrt(length(base.z)) * base.feasibility_atol +
+                         base.feasibility_rtol * max(norm(base.x), norm(base.z))
+            dual_tol = sqrt(length(base.z)) * base.feasibility_atol +
+                       base.feasibility_rtol * ρ * norm(base.u)
+            if primal <= primal_tol && dual <= dual_tol
+                passed, reason, certificate = _admm_certificate(solver, lambda)
+                if passed
+                    diagnostics = merge(_admm_diagnostics(solver, primal, dual),
+                                        certificate)
+                    return _admm_result(solver, lambda, true,
+                                        Symbol(:feasibility_and_, reason),
+                                        iteration, diagnostics)
+                end
+            end
+        end
+    end
+    return _admm_result(solver, lambda, false, :maxiter, stop.maxiter,
+                        _admm_diagnostics(solver, primal, dual))
 end
 
-function _admm_optimality(problem, z, lambda, stop)
+"""Solve with cached factorization; the returned coefficient vector is owned."""
+function solve!(solver::ADMMSolver, lambda; warm_start=true)
+    _validate_lambda(lambda)
+    return _admm_solve!(solver, lambda; warm_start)
+end
+
+_admm_base(solver::ADMMSolver) = solver
+
+function _admm_z_step!(solver::ADMMSolver, lambda)
+    threshold = lambda / solver.rho
+    if solver.problem.constraint == :nonnegative
+        @. solver.z = max(solver.x + solver.u - threshold, 0)
+    else
+        @. solver.z = sign(solver.x + solver.u) *
+                       max(abs(solver.x + solver.u) - threshold, 0)
+    end
+    return nothing
+end
+
+function _admm_certificate(solver::ADMMSolver, lambda)
+    problem, z, stop = solver.problem, solver.z, solver.stop
     if stop isa DualGapStop && !iszero(lambda)
         gap = lasso_dual_gap(problem, z, lambda)
         return gap <= _dual_gap_tolerance(problem.b, stop), :dual_gap,
@@ -91,59 +160,12 @@ function _admm_optimality(problem, z, lambda, stop)
     return kkt <= tolerance, reason, (kkt_residual=kkt,)
 end
 
-"""Solve with cached factorization; the returned coefficient vector is owned."""
-function solve!(solver::ADMMSolver, lambda; warm_start=true)
-    _validate_lambda(lambda)
-    if !warm_start
-        fill!(solver.z, zero(eltype(solver.z)))
-        fill!(solver.u, zero(eltype(solver.u)))
-    end
-    problem, stop, ρ = solver.problem, solver.stop, solver.rho
-    passed, reason, certificate = _admm_optimality(problem, solver.z,
-                                                    lambda, stop)
-    if passed
-        diagnostics = merge(_admm_diagnostics(solver, zero(ρ), zero(ρ)),
-                            certificate)
-        return _make_result(problem, solver.z, lambda, true, reason, 0,
-                            diagnostics)
-    end
-    primal = oftype(ρ, Inf)
-    dual = oftype(ρ, Inf)
-    for iteration in 1:stop.maxiter
-        _admm_x_step!(solver)
-        copyto!(solver.z_previous, solver.z)
-        threshold = lambda / ρ
-        if problem.constraint == :nonnegative
-            @. solver.z = max(solver.x + solver.u - threshold, 0)
-        else
-            @. solver.z = sign(solver.x + solver.u) *
-                           max(abs(solver.x + solver.u) - threshold, 0)
-        end
-        @. solver.u = solver.u + solver.x - solver.z
+_admm_diagnostics(solver::ADMMSolver, primal, dual) =
+    (primal_residual=primal, dual_residual=dual, rho=solver.rho,
+     feasibility_atol=solver.feasibility_atol,
+     feasibility_rtol=solver.feasibility_rtol)
 
-        if iteration % stop.check_every == 0 || iteration == stop.maxiter
-            primal = norm(solver.x - solver.z)
-            dual = ρ * norm(solver.z - solver.z_previous)
-            primal_tol = sqrt(length(solver.z)) * solver.feasibility_atol +
-                         solver.feasibility_rtol * max(norm(solver.x), norm(solver.z))
-            dual_tol = sqrt(length(solver.z)) * solver.feasibility_atol +
-                       solver.feasibility_rtol * ρ * norm(solver.u)
-            if primal <= primal_tol && dual <= dual_tol
-                passed, reason, certificate = _admm_optimality(problem,
-                    solver.z, lambda, stop)
-                if passed
-                    label = reason == :dual_gap ? :feasibility_and_dual_gap :
-                            reason == :kkt_zero_penalty ?
-                            :feasibility_and_kkt_zero_penalty :
-                            :feasibility_and_kkt
-                    return _make_result(problem, solver.z, lambda, true,
-                                        label, iteration,
-                                        merge(_admm_diagnostics(solver, primal, dual),
-                                              certificate))
-                end
-            end
-        end
-    end
-    return _make_result(problem, solver.z, lambda, false, :maxiter,
-                        stop.maxiter, _admm_diagnostics(solver, primal, dual))
-end
+_admm_result(solver::ADMMSolver, lambda, converged, reason, iterations,
+             diagnostics) =
+    _make_result(solver.problem, solver.z, lambda, converged, reason,
+                 iterations, diagnostics)

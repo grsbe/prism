@@ -7,7 +7,7 @@ optionally with x ≥ 0. The loss defaults to ½‖r‖²; `loss=Huber(delta)`
 selects the Huber loss. Every column must occur in exactly one nonempty group.
 Default weights are √(group size). Groups may contain noncontiguous indices.
 """
-struct GroupLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T,I,L<:DataLoss}
+struct GroupLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T,I,L<:DataLoss} <: AbstractProblem
     A::MA
     b::VB
     groups::Vector{Vector{Int}}
@@ -139,11 +139,8 @@ function _group_gap_from_residual!(problem::GroupLassoProblem, x, lambda, r,
     return max(zero(gap), gap)
 end
 
-function lambda_grid(problem::GroupLassoProblem; min_ratio=1e-4, n_lambdas=30)
-    min_ratio isa Real && isfinite(min_ratio) && 0 < min_ratio < 1 ||
-        throw(ArgumentError("min_ratio must be finite and between 0 and 1"))
-    n_lambdas isa Integer && n_lambdas >= 2 ||
-        throw(ArgumentError("n_lambdas must be at least two"))
+# Smallest penalty with the all-zero solution.
+function _lambda_max(problem::GroupLassoProblem)
     correlations = _loss_correlations(problem.A, problem.b, problem.loss)
     largest = zero(eltype(problem.b))
     for (idx, w) in zip(problem.indices, problem.weights)
@@ -152,17 +149,11 @@ function lambda_grid(problem::GroupLassoProblem; min_ratio=1e-4, n_lambdas=30)
                  norm(cv) : norm(max.(cv, zero(eltype(cv))))
         largest = max(largest, size_c / w)
     end
-    iszero(largest) && return [largest]
-    T = typeof(largest)
-    values = largest .* exp.(range(zero(T), log(T(min_ratio));
-                                    length=n_lambdas))
-    values[1] = largest
-    values[end] = largest * T(min_ratio)
-    return values
+    return largest
 end
 
 """Reusable group-LASSO FISTA solver; supports CPU and compatible GPU arrays."""
-mutable struct GroupFISTASolver{P,S}
+struct GroupFISTASolver{P,S}
     problem::P
     base::S
 end
@@ -198,15 +189,10 @@ function _group_result(problem, x, lambda, converged, reason, iterations,
                        diagnostics)
     owned = copy(x)
     r = problem.A * owned - problem.b
-    residual = norm(r)
     objective = _loss_value(problem.loss, r) + lambda * _group_penalty(problem, owned)
     kkt = group_lasso_kkt_residual(problem, owned, lambda)
-    ratio = iszero(lambda) ? (iszero(kkt) ? zero(kkt) : oftype(kkt, Inf)) :
-            kkt / lambda
-    T = promote_type(typeof(float(lambda)), typeof(objective))
-    _warn_kkt_ratio(ratio, lambda, reason)
-    return SolveResult(owned, T(lambda), T(objective), T(residual), T(kkt),
-                       T(ratio), converged, reason, iterations, diagnostics)
+    return _penalized_result(owned, objective, norm(r), kkt, (; lambda),
+                             converged, reason, iterations, diagnostics)
 end
 
 function solve!(solver::GroupFISTASolver, lambda; warm_start=true)

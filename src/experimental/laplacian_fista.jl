@@ -1,5 +1,14 @@
-"""L1-penalized least squares with squared graph-Laplacian smoothing."""
-struct LaplacianLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T}
+"""
+    LaplacianLassoProblem(A, b, image_size, smooth; constraint=:signed)
+
+L1-penalized least squares with squared graph-Laplacian smoothing:
+`½‖Ax-b‖² + λ‖x‖₁ + smooth/2‖Lx‖²` on a column-major 2D grid.
+
+!!! warning "Experimental"
+    CPU dense arrays and the least-squares loss only, with optimality checks
+    that allocate. The interface may change or be removed in a minor release.
+"""
+struct LaplacianLassoProblem{MA<:AbstractMatrix,VB<:AbstractVector,T} <: AbstractProblem
     A::MA
     b::VB
     image_size::Tuple{Int,Int}
@@ -75,21 +84,6 @@ function laplacian_dual_gap(problem::LaplacianLassoProblem, x, lambda)
     return max(zero(gap), gap)
 end
 
-"""Owned result of the Laplacian-regularized LASSO problem."""
-struct LaplacianResult{V,T,D}
-    x::V
-    lambda::T
-    smooth::T
-    objective::T
-    residual_norm::T
-    kkt_residual::T
-    kkt_ratio::T
-    converged::Bool
-    stop_reason::Symbol
-    iterations::Int
-    diagnostics::D
-end
-
 function laplacian_kkt_residual(problem::LaplacianLassoProblem,
                                 x::AbstractVector, lambda)
     _validate_lambda(lambda)
@@ -122,16 +116,13 @@ function _laplacian_result(problem, x, lambda, converged, reason,
     objective = 0.5 * residual^2 + lambda * sum(abs, owned) +
                 0.5 * problem.smooth * sum(abs2, lap)
     kkt = laplacian_kkt_residual(problem, owned, lambda)
-    ratio = iszero(lambda) ? (iszero(kkt) ? zero(kkt) : oftype(kkt, Inf)) :
-            kkt / lambda
-    T = promote_type(typeof(objective), typeof(float(lambda)))
-    _warn_kkt_ratio(ratio, lambda, reason)
-    return LaplacianResult(owned, T(lambda), T(problem.smooth),
-                           T(objective), T(residual), T(kkt), T(ratio),
-                           converged, reason, iterations, diagnostics)
+    return _penalized_result(owned, objective, residual, kkt,
+                             (; lambda, smooth=problem.smooth), converged,
+                             reason, iterations, diagnostics)
 end
 
-mutable struct LaplacianFISTASolver{P,S,V,T}
+"""Reusable FISTA solver for `LaplacianLassoProblem` (experimental)."""
+struct LaplacianFISTASolver{P,S,V,T}
     problem::P
     base::S
     laplacian::V
@@ -201,15 +192,7 @@ _fista_result(solver::LaplacianFISTASolver, lambda, converged, reason,
     _laplacian_result(solver.problem, solver.base.x, lambda, converged,
                       reason, iterations, diagnostics)
 
-initialize(problem::LaplacianLassoProblem, method::FISTA; x0=nothing) =
+init(problem::LaplacianLassoProblem, method::FISTA; x0=nothing) =
     LaplacianFISTASolver(problem; step=method.step, stop=method.stop,
                           power_iterations=method.power_iterations,
                           power_safety=method.power_safety, x0)
-
-function solve(problem::LaplacianLassoProblem, method::FISTA, lambda;
-               x0=nothing)
-    return solve!(initialize(problem, method; x0), lambda)
-end
-
-export LaplacianLassoProblem, LaplacianResult, LaplacianFISTASolver
-export laplacian2d, laplacian_kkt_residual, laplacian_dual_gap
