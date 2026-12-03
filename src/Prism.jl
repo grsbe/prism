@@ -25,6 +25,7 @@ include("experimental/constrained.jl")
 include("experimental/laplacian_fista.jl")
 include("experimental/tv_pdhg.jl")
 include("workflows/paths.jl")
+include("solvers/batch_fista.jl")
 include("workflows/cross_validation.jl")
 include("sampling/gibbs_posterior.jl")
 
@@ -34,14 +35,16 @@ include("sampling/gibbs_posterior.jl")
 export DataLoss, LeastSquares, Huber, L1, WeightedL1
 
 # Problems
-export LassoProblem, GroupLassoProblem, BlockLassoRidgeProblem
+export LassoProblem, GroupLassoProblem, BlockLassoRidgeProblem, BatchedProblem
 
 # Methods and their reusable solvers
 export FISTA, ADMM, GurobiBackend
 export FISTASolver, GroupFISTASolver, BlockFISTASolver, ADMMSolver
+export BatchFISTASolver
 
 # Stopping rules and the result
 export DualGapStop, KKTStop, GradientMappingStop, SolveResult
+export BatchSolveResult
 
 # Solving (init, solve and solve! are the CommonSolve.jl functions)
 export init, solve, solve!, solve_path, solve_path!, lambda_grid

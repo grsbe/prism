@@ -88,6 +88,13 @@ A custom `score(prediction, observed, validation_rows)` must return one finite
 number to minimize; it can use `validation_rows` to evaluate raw-unit errors
 when the fitted problem was whitened.
 
+`batched=true` fits all folds at once as the members of a
+[`BatchedProblem`](@ref) (a `LassoProblem` or `BlockLassoRidgeProblem` with
+FISTA): fold `k` gives zero weight to its held-out rows. The design is then
+neither copied nor subset, which is what makes it fast on a GPU. The fits
+agree with the fold-by-fold ones to the stopping tolerance; iteration counts
+differ because all folds use the step of the full design.
+
 The result contains per-fold scores, convergence flags, iterations, and
 fold-specific lambdas, plus mean/median/SE curves. `best_index` minimizes
 mean score; `one_se_index` chooses the largest lambda whose mean is within
@@ -102,7 +109,7 @@ function cross_validate(problem::Union{LassoProblem,GroupLassoProblem,
                         lambda_ratios=exp.(range(0.0,
                                                 log(DEFAULT_LASSO_PATH_MIN_RATIO);
                                                 length=DEFAULT_LASSO_PATH_POINTS)),
-                        score=_cv_rmse)
+                        score=_cv_rmse, batched=false)
     _cv_has_lambda_max(problem) ||
         throw(ArgumentError("cross_validate needs the L1 or WeightedL1 penalty: its lambda ratios are relative to each fold's zero-solution lambda_max, which the Huber penalty does not have"))
     ids, n_folds = _validated_cv_folds(fold_ids, length(problem.b))
@@ -112,37 +119,90 @@ function cross_validate(problem::Union{LassoProblem,GroupLassoProblem,
         all(diff(ratios) .< 0) ||
         throw(ArgumentError("lambda_ratios must be finite, positive, at most 1, and strictly descending"))
     n_ratios = length(ratios)
-    fold_scores = Matrix{Float64}(undef, n_ratios, n_folds)
-    fold_converged = falses(n_ratios, n_folds)
-    fold_iterations = Matrix{Int}(undef, n_ratios, n_folds)
-    fold_lambdas = Matrix{Float64}(undef, n_ratios, n_folds)
-    fold_lambda_max = Vector{Float64}(undef, n_folds)
-    validation_counts = Vector{Int}(undef, n_folds)
-    for fold in 1:n_folds
+    record = (fold_scores=Matrix{Float64}(undef, n_ratios, n_folds),
+              fold_converged=falses(n_ratios, n_folds),
+              fold_iterations=Matrix{Int}(undef, n_ratios, n_folds),
+              fold_lambdas=Matrix{Float64}(undef, n_ratios, n_folds),
+              fold_lambda_max=Vector{Float64}(undef, n_folds),
+              validation_counts=[count(==(fold), ids) for fold in 1:n_folds])
+    if batched
+        _cv_folds_batched!(record, problem, method, init_args, ids, ratios, score)
+    else
+        _cv_folds!(record, problem, method, init_args, ids, ratios, score)
+    end
+    return _cv_summary(record, ratios, ids)
+end
+
+function _cv_score(score, prediction, observed, validation)
+    value = score(prediction, observed, validation)
+    value isa Real && isfinite(value) ||
+        throw(ArgumentError("score must return a finite real number"))
+    return Float64(value)
+end
+
+# One solver and one warm-started path per fold.
+function _cv_folds!(record, problem, method, init_args, ids, ratios, score)
+    for fold in axes(record.fold_scores, 2)
         training = findall(!=(fold), ids)
         validation = findall(==(fold), ids)
-        validation_counts[fold] = length(validation)
         solver = init(_cv_rows(problem, training), method, init_args...)
         # For a block problem this also leaves the ridge-only fit in the
         # workspace, which is the solution at the first ratio.
         lambda_max = _lambda_max(solver)
         lambda_max > 0 ||
             throw(ArgumentError("fold $fold has lambda_max=0; a positive normalized path is undefined"))
-        fold_lambda_max[fold] = Float64(lambda_max)
+        record.fold_lambda_max[fold] = Float64(lambda_max)
         lambdas = lambda_max .* ratios
-        fold_lambdas[:, fold] .= lambdas
+        record.fold_lambdas[:, fold] .= lambdas
         heldout = _cv_rows(problem, validation)
         solve_path!(solver, lambdas; store=false,
                     on_result=(index, fit) -> begin
-                        prediction = _cv_predict(heldout, fit)
-                        value = score(prediction, heldout.b, validation)
-                        value isa Real && isfinite(value) ||
-                            throw(ArgumentError("score must return a finite real number"))
-                        fold_scores[index, fold] = Float64(value)
-                        fold_converged[index, fold] = fit.converged
-                        fold_iterations[index, fold] = fit.iterations
+                        record.fold_scores[index, fold] =
+                            _cv_score(score, _cv_predict(heldout, fit),
+                                      heldout.b, validation)
+                        record.fold_converged[index, fold] = fit.converged
+                        record.fold_iterations[index, fold] = fit.iterations
                     end)
     end
+    return record
+end
+
+# All folds as the members of one batch: member `fold` gives weight zero to
+# its held-out rows. The design is never copied or subset.
+function _cv_folds_batched!(record, problem, method, init_args, ids, ratios,
+                            score)
+    problem isa Union{LassoProblem,BlockLassoRidgeProblem} && method isa FISTA ||
+        throw(ArgumentError("batched cross-validation needs a LassoProblem or BlockLassoRidgeProblem and FISTA"))
+    n_folds = size(record.fold_scores, 2)
+    training = [ids[row] != fold for row in eachindex(ids), fold in 1:n_folds]
+    solver = init(BatchedProblem(problem; row_weights=training), method,
+                  init_args...)
+    lambda_max = _lambda_max(solver)
+    fold = findfirst(<=(0), lambda_max)
+    isnothing(fold) ||
+        throw(ArgumentError("fold $fold has lambda_max=0; a positive normalized path is undefined"))
+    record.fold_lambda_max .= lambda_max
+    record.fold_lambdas .= ratios .* lambda_max'
+    heldout = [findall(==(fold), ids) for fold in 1:n_folds]
+    observed = [problem.b[rows] for rows in heldout]
+    solve_path!(solver, [ratio .* lambda_max for ratio in ratios]; store=false,
+                on_result=(index, fit) -> begin
+                    prediction = _cv_predict(problem, fit)   # rows × folds
+                    for fold in 1:n_folds
+                        record.fold_scores[index, fold] =
+                            _cv_score(score, prediction[heldout[fold], fold],
+                                      observed[fold], heldout[fold])
+                    end
+                    record.fold_converged[index, :] .= fit.converged
+                    record.fold_iterations[index, :] .= fit.iterations
+                end)
+    return record
+end
+
+function _cv_summary(record, ratios, ids)
+    (; fold_scores, fold_converged, fold_iterations, fold_lambdas,
+       fold_lambda_max, validation_counts) = record
+    n_folds = size(fold_scores, 2)
     mean_scores = vec(mean(fold_scores; dims=2))
     median_scores = vec(median(fold_scores; dims=2))
     se_scores = vec(std(fold_scores; dims=2)) ./ sqrt(n_folds)

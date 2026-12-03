@@ -35,6 +35,7 @@ src/
   solvers/group_fista.jl    disjoint group-LASSO FISTA, CPU and GPU
   solvers/block_fista.jl    sparse-plus-ridge block FISTA, CPU and GPU
   solvers/admm.jl           the shared ADMM loop and the reusable CPU ADMM
+  solvers/batch_fista.jl    many variants of one design in one FISTA run
   api.jl                   problem → method → result interface
   experimental/constrained.jl     CPU L1-ball FISTA/ADMM
   experimental/laplacian_fista.jl CPU L1 + squared-Laplacian FISTA

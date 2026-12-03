@@ -76,5 +76,14 @@ ridge-only model, not a zero prediction. To choose the ridge as well, call
 are relative to a different `lambda_max` for each ridge, so compare the
 absolute `fold_lambdas`, not the ratios.
 
+## All folds at once
+
+`cross_validate(...; batched=true)` fits the folds as the members of one
+`BatchedProblem`: each fold is the full problem with row weight zero on its
+held-out rows, and each fold keeps its own `lambda_max` and path. Scores
+agree with the fold-by-fold run to the stopping tolerance. It needs a
+`LassoProblem` or `BlockLassoRidgeProblem` and `FISTA`, and pays off on a
+GPU (see [performance](performance.md)).
+
 `GroupLassoProblem` needs no extra argument; its `lambda_max` is the largest
 weighted group norm of the training-fold correlations.

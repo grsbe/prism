@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.2
+
+### Added
+
+- Batched solves: `BatchedProblem(problem; b, penalty_weights, row_weights)`
+  describes many variants of one `LassoProblem` or `BlockLassoRidgeProblem`
+  that share its design, and `init`/`solve`/`solve!`/`solve_path` with
+  `FISTA` solve them in one run with an `n × B` coefficient matrix.
+  Per member: observations, L1 weights, row weights, `lambda` and ridge.
+  Each member stops by its own `DualGapStop` or `KKTStop` test and the
+  `BatchSolveResult` reports `converged`, `iterations`, `stop_reason`,
+  `kkt_ratio` and `objective` per member; `result[k]` is an ordinary
+  `SolveResult`. CPU and GPU, dense and CSR, both losses.
+- `cross_validate(...; batched=true)` fits all folds at once for
+  `LassoProblem` and `BlockLassoRidgeProblem`.
+- `benchmark/gpu_batched_fista.jl`: batched against looped refits.
+
+Results of the existing solvers are unchanged bit for bit.
+
 ## 0.2.1
 
 ### Added

@@ -105,6 +105,39 @@ rescaled columns $A_j/w_j$ with $x_j=u_j/w_j$; Prism solves it directly so
 the design is not copied. A zero weight is excluded because the dual
 constraint could then not be met by scaling.
 
+## Batched solves
+
+A `BatchedProblem` holds $B$ members that share the design. Member $k$
+minimizes
+
+$$\sum_i m_{ik}\,\ell(r_{ik})+\lambda_k\sum_j w_{jk}|x_{jk}|
+\;\Bigl(+\tfrac{\gamma_k}{2}\|z_k\|^2\Bigr),\qquad
+r_k=Ax_k\,(+Bz_k)-b_k .$$
+
+The row weights $m_{ik}\ge 0$ multiply the loss terms. A 0/1 weight selects
+rows, and an integer weight equals repeating the row. For least squares the
+member is the ordinary problem with rows scaled by $\sqrt{m_{ik}}$; for the
+Huber loss this holds only for 0/1 weights, because scaling a row would also
+move its residual relative to $\delta$.
+
+All members are iterated together, with three per-member quantities:
+
+- **Step.** With row weights, `step=:auto` or `:power` estimates
+  $\|\sqrt{m_k}\odot[A\;B]\|_2^2$ for every member by one batched power
+  iteration, which is the bound a single solve of that member would use.
+  `:exact` and `:frobenius` use the bound of the shared design times the
+  member's largest weight. The member's ridge is added to the bound.
+- **Stopping.** Each member is tested by the single-solve rule on its own
+  column: the dual gap with $u_k=m_k\odot\psi(r_k)$ as dual point, or the
+  KKT residual per unit weight. A member that passes keeps that point.
+- **Momentum.** One sequence for all members, since they start together.
+
+Members that have stopped are moved behind the running ones, and the
+products run only on the running columns. A test costs about one iteration
+of the whole batch, so tests are spaced: after a test at iteration $i$ the
+next is at least $i/20$ iterations later. A member can therefore stop up to
+5 % later than in a single solve, at a point that is at least as converged.
+
 ## Huber penalty
 
 Plain and block FISTA can replace $\lambda\|x\|_1$ (block: on $x$ only) by

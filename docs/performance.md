@@ -174,6 +174,49 @@ benchmark includes GPU CSR and GPU dense FISTA, CPU FISTA, and CPU ADMM.
 See its [results](../benchmark/results/srt_testdata_20261020/README.md).
 GPU ADMM is not implemented.
 
+## Batched refits
+
+`BatchedProblem` solves many variants of one design in one FISTA run (see
+the README). The gain comes from replacing `B` matrix–vector products per
+iteration by one matrix–matrix product, and it depends strongly on the
+element type, because consumer and workstation GPUs are far slower in
+`Float64`. [`gpu_batched_fista.jl`](../benchmark/gpu_batched_fista.jl)
+measures randomized-LASSO refits (own L1 weights and own random half of the
+rows per member) of a dense block problem with $m=8100$, $n_x=2200$,
+$n_z=350$ at the default `DualGapStop`, against a loop of single solves.
+On an RTX PRO 6000 Blackwell, best of three runs:
+
+| Element type | Members | Loop [s] | Batched [s] | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| `Float64` | 1 | 0.76 | 0.62 | 1.2× |
+| `Float64` | 10 | 9.36 | 10.87 | 0.9× |
+| `Float64` | 100 | 109.2 | 38.0 | 2.9× |
+| `Float32` | 1 | 0.39 | 0.26 | 1.5× |
+| `Float32` | 10 | 4.74 | 0.88 | 5.4× |
+| `Float32` | 100 | 61.2 | 2.49 | 24.6× |
+
+All members converged in every run. What this shows:
+
+- **Use `Float32` for large batches.** 100 refits take 2.5 s instead of
+  109 s for the `Float64` loop. On this problem the `Float32` solutions were
+  as close to a tightly solved `Float64` reference as the `Float64` solutions
+  at the same tolerance, so the tolerance, not the precision, limits the
+  accuracy. Check this once on your own problem; a very small `tol` cannot
+  be reached in `Float32`.
+- **`Float64` is limited by the device.** The batched products already run
+  at the card's double-precision rate, so the gain stays near 3×.
+- **Small `Float64` batches gain nothing.** For 2 to 16 columns the
+  transposed matrix–matrix product of cuBLAS is slower than the same number
+  of matrix–vector products on this card.
+
+Members stop at different iterations (here between about 2800 and 8600).
+Stopped members are moved out of the products, so the cost follows the
+number of members still running, not the slowest member.
+
+Compile before timing with a batch of several members: the device kernels
+that reorder stopped members are compiled only when members stop at
+different iterations.
+
 ## Measure the right thing
 
 Benchmark at least these separately: initialization, one cold

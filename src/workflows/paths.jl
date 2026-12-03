@@ -25,12 +25,19 @@ so callers can persist a path incrementally. `store=false` avoids retaining
 the entire coefficient path in memory and returns `nothing`. A block solver
 keeps its ridge penalty fixed along the path.
 """
-function solve_path!(solver::PathSolver, lambdas;
-                     on_result=nothing, store=true, stop_on_failure=false,
-                     restart=false)
+function solve_path!(solver::PathSolver, lambdas; kwargs...)
     values = collect(lambdas)
-    isempty(values) && throw(ArgumentError("lambdas must be nonempty"))
     foreach(_validate_lambda, values)
+    return _solve_path!(solver, values; kwargs...)
+end
+
+# A result counts as failed when it, or any member of a batch, did not converge.
+_all_converged(result) = all(result.converged)
+
+# The loop behind every `solve_path!`; `values` are already validated.
+function _solve_path!(solver, values; on_result=nothing, store=true,
+                      stop_on_failure=false, restart=false)
+    isempty(values) && throw(ArgumentError("lambdas must be nonempty"))
     results = nothing
     for (index, lambda) in enumerate(values)
         result = solve!(solver, lambda; warm_start=index > 1 || !restart)
@@ -39,7 +46,7 @@ function solve_path!(solver::PathSolver, lambdas;
                       _push_widen(results, result)
         end
         isnothing(on_result) || on_result(index, result)
-        stop_on_failure && !result.converged && break
+        stop_on_failure && !_all_converged(result) && break
     end
     return results
 end

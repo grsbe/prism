@@ -19,7 +19,7 @@ with later commits:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/grsbe/prism.git", rev="v0.2.1")
+Pkg.add(url="https://github.com/grsbe/prism.git", rev="v0.2.2")
 using Prism
 ```
 
@@ -144,6 +144,46 @@ unit weight, so `kkt_ratio` keeps its meaning relative to $\lambda$. Weights
 must be positive: a zero weight (an unpenalized coefficient) has no dual
 certificate; put such columns in the ridge block of a block problem. The
 Gurobi backend does not support weights.
+
+### Batched solves: many refits of one design
+
+Stability selection, cross-validation and the bootstrap solve the same
+design many times with small changes. `BatchedProblem` describes all those
+variants at once, and FISTA solves them in one run: the coefficients are an
+`n × B` matrix, so each iteration is a matrix–matrix product instead of `B`
+matrix–vector products.
+
+```julia
+base = BlockLassoRidgeProblem(A, B, b; constraint=:nonnegative)
+batch = BatchedProblem(base; penalty_weights=W,   # n × members
+                             row_weights=mask)    # m × members, 0/1 or weights
+result = solve(batch, FISTA(), lambda, ridge)     # lambda, ridge: one number
+                                                  # or one value per member
+result.x                 # n × members
+result.converged         # one entry per member, as are iterations,
+                         # stop_reason, kkt_ratio, objective
+result[3]                # member 3 as an ordinary SolveResult
+```
+
+What differs between members is a matrix with one column per member; a
+vector is shared by all:
+
+| Argument | Meaning | Typical use |
+| --- | --- | --- |
+| `b` | observations | synthetic data, noise realizations |
+| `penalty_weights` | L1 weights as in `WeightedL1` | randomized LASSO |
+| `row_weights` | weight of each observation in the loss | 0/1 for subsamples and folds, counts for the bootstrap |
+| `lambda`, ridge | penalties | a grid solved at once |
+
+Each member stops by its own test (`DualGapStop` or `KKTStop`) and then
+costs nothing more, so a member's solution is the one a single solve of that
+member returns, to the stopping tolerance. `init(batch, FISTA(), ridge)`
+gives a reusable workspace for `solve!`, `lambda_grid` and `solve_path!`
+(warm-started, one grid per member), and
+`cross_validate(problem, FISTA(), ridge; fold_ids, batched=true)` fits all
+folds at once. Works on CPU and GPU, dense and CSR, with either loss; the
+Huber penalty and ADMM are not supported. For timings and the choice of
+`Float32` on the GPU see [performance](docs/performance.md).
 
 ### Huber penalty
 
