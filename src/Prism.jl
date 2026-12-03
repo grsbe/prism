@@ -31,7 +31,7 @@ include("sampling/gibbs_posterior.jl")
 # The whole public API is exported here and nowhere else.
 
 # Losses and penalties
-export DataLoss, LeastSquares, Huber, L1
+export DataLoss, LeastSquares, Huber, L1, WeightedL1
 
 # Problems
 export LassoProblem, GroupLassoProblem, BlockLassoRidgeProblem

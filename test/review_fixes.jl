@@ -63,7 +63,7 @@ using Prism
             caught
         end
         @test error isa ArgumentError
-        @test occursin("cross_validate needs the L1 penalty", sprint(showerror, error))
+        @test occursin("cross_validate needs the L1 or WeightedL1 penalty", sprint(showerror, error))
     end
 
     @testset "large dense TV and constrained ADMM avoid the full SVD" begin

@@ -19,7 +19,7 @@ with later commits:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/grsbe/prism.git", rev="v0.2.0")
+Pkg.add(url="https://github.com/grsbe/prism.git", rev="v0.2.1")
 using Prism
 ```
 
@@ -121,6 +121,29 @@ The Huber loss is supported by FISTA on CPU and GPU (dense and CSR),
 including dual-gap stopping and `lambda_grid`. ADMM and the Gurobi backend
 reject it. Cross-validation keeps its RMSE default score; pass a robust
 `score` if outliers are present in held-out rows.
+
+### Individually weighted L1 penalty
+
+`LassoProblem` and the sparse block of `BlockLassoRidgeProblem` accept
+`penalty=WeightedL1(weights)`, i.e. $\lambda\sum_j w_j|x_j|$ with one
+positive weight per coefficient (the adaptive-LASSO penalty). A larger
+weight shrinks its coefficient harder:
+
+```julia
+problem = LassoProblem(A, b; constraint=:nonnegative,
+                       penalty=WeightedL1(weights))
+path = solve_path(problem, FISTA())
+```
+
+Everything available for `L1()` works: FISTA on CPU and GPU, ADMM,
+dual-gap stopping, `lambda_grid`, paths, `cross_validate` and
+`sample_posterior`, with either loss. The weights may be a CPU vector; the
+problem copies them to the device and element type of `b`. $\lambda_{\max}$
+divides each correlation by its weight, and the KKT residual is reported per
+unit weight, so `kkt_ratio` keeps its meaning relative to $\lambda$. Weights
+must be positive: a zero weight (an unpenalized coefficient) has no dual
+certificate; put such columns in the ridge block of a block problem. The
+Gurobi backend does not support weights.
 
 ### Huber penalty
 

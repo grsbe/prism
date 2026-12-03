@@ -266,6 +266,8 @@ Draw coefficient vectors from the posterior
 
     p(x | b) ∝ exp(-(0.5‖Ax - b‖² + λ‖x‖₁) / noise_variance)
 
+(with `λ∑ⱼwⱼ|xⱼ|` in place of `λ‖x‖₁` for the `WeightedL1` penalty)
+
 restricted to `x ≥ 0` when `problem.constraint == :nonnegative`. Its most
 probable point is the LASSO solution at the same `lambda` and constraint, so
 the draws describe the uncertainty around one point of a LASSO path. Passing a
@@ -276,7 +278,7 @@ units of `b` as passed in; the default `1` is correct for whitened data. The
 draws are conditional on `lambda` and `noise_variance`: uncertainty about
 either is not included. Posterior draws are never exactly zero.
 
-Supported: least-squares loss, L1 penalty, `lambda > 0`, and a
+Supported: least-squares loss, L1 or weighted L1 penalty, `lambda > 0`, and a
 `Matrix{Float64}` or `SparseMatrixCSC{Float64}` on the CPU. A seeded `rng`
 makes the result reproducible. A warning is issued when the chains have not
 mixed (`rhat > 1.05` or `ess < 100` for some coefficient).
@@ -286,8 +288,8 @@ function sample_posterior(problem::LassoProblem, method::Gibbs, lambda::Real;
                           rng=Random.default_rng())
     problem.loss isa LeastSquares ||
         throw(ArgumentError("sample_posterior supports only the least-squares loss"))
-    problem.penalty isa L1 ||
-        throw(ArgumentError("sample_posterior supports only the L1 penalty"))
+    problem.penalty isa Union{L1,WeightedL1} ||
+        throw(ArgumentError("sample_posterior supports only the L1 and WeightedL1 penalties"))
     A, b = problem.A, problem.b
     (A isa Matrix{Float64} || A isa SparseMatrixCSC{Float64}) &&
         b isa Vector{Float64} ||
@@ -306,8 +308,9 @@ function sample_posterior(problem::LassoProblem, method::Gibbs, lambda::Real;
         all(isfinite, x0) || throw(ArgumentError("x0 must be finite"))
     end
 
-    work = _GibbsWork(A, b, lambda, noise_variance,
-                      problem.constraint == :signed)
+    work = _GibbsWork(A, b, _l1_weights(problem.penalty, lambda, n), zeros(n),
+                      noise_variance,
+                      fill(problem.constraint == :signed, n))
     start = isnothing(x0) ? zeros(n) : Vector{Float64}(x0)
     x = _gibbs_chains(rng, work, start, method)
     rhat, ess = _gibbs_diagnostics(x)
@@ -419,7 +422,8 @@ Its most probable point is the block solution at the same `lambda` and
 `SolveResult` of a block solve uses its penalties and starts the chains at
 its solution. Returns [`BlockPosteriorSamples`](@ref).
 
-Supported: least-squares loss, L1 penalty on the sparse block, `lambda > 0`,
+Supported: least-squares loss, L1 or weighted L1 penalty on the sparse block,
+`lambda > 0`,
 `ridge > 0`, and `Matrix{Float64}` or `SparseMatrixCSC{Float64}` designs on
 the CPU. Everything else is as for a `LassoProblem`.
 """
@@ -428,8 +432,8 @@ function sample_posterior(problem::BlockLassoRidgeProblem, method::Gibbs,
                           x0=nothing, z0=nothing, rng=Random.default_rng())
     problem.loss isa LeastSquares ||
         throw(ArgumentError("sample_posterior supports only the least-squares loss"))
-    problem.penalty isa L1 ||
-        throw(ArgumentError("sample_posterior supports only the L1 penalty"))
+    problem.penalty isa Union{L1,WeightedL1} ||
+        throw(ArgumentError("sample_posterior supports only the L1 and WeightedL1 penalties"))
     A, B, b = problem.A, problem.B, problem.b
     supported(M) = M isa Matrix{Float64} || M isa SparseMatrixCSC{Float64}
     supported(A) && supported(B) && b isa Vector{Float64} ||
@@ -448,7 +452,7 @@ function sample_posterior(problem::BlockLassoRidgeProblem, method::Gibbs,
     design = A isa Matrix && B isa Matrix ? hcat(A, B) :
              hcat(sparse(A), sparse(B))
     work = _GibbsWork(design, b,
-                      vcat(fill(Float64(lambda), nx), zeros(nz)),
+                      vcat(_l1_weights(problem.penalty, lambda, nx), zeros(nz)),
                       vcat(zeros(nx), fill(Float64(ridge), nz)), variance,
                       vcat(fill(problem.x_constraint == :signed, nx),
                            fill(problem.z_constraint == :signed, nz)))

@@ -19,7 +19,7 @@ function lasso_kkt_residual(problem::LassoProblem, x::AbstractVector, lambda)
         minimum(x) >= 0 || throw(ArgumentError("x violates nonnegativity"))
     end
     nonnegative = problem.constraint == :nonnegative
-    return maximum(_kkt_violation.(problem.penalty, x, g, lambda, nonnegative))
+    return maximum(_kkt_violations(problem.penalty, x, g, lambda, nonnegative))
 end
 
 # Internal no-allocation check using the FISTA workspace. The gradient at y has
@@ -31,8 +31,8 @@ function _lasso_kkt_residual!(problem::LassoProblem, x, lambda,
     _loss_derivative!(problem.loss, residual)
     mul!(gradient, adjoint(problem.A), residual)
     nonnegative = problem.constraint == :nonnegative
-    violations .= _kkt_violation.(problem.penalty, x, gradient, lambda,
-                                  nonnegative)
+    _kkt_violations!(violations, problem.penalty, x, gradient, lambda,
+                     nonnegative)
     return maximum(violations)
 end
 

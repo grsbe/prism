@@ -66,11 +66,10 @@ end
 # Smallest penalty with the all-zero solution (`_lambda_max` for group and
 # block problems lives next to their solvers).
 function _lambda_max(problem::LassoProblem)
-    problem.penalty isa L1 ||
-        throw(ArgumentError("lambda_grid needs the L1 penalty; the Huber penalty has no zero-solution lambda_max, so pass lambdas explicitly"))
+    _require_zero_solution_lambda(problem.penalty)
     correlations = _loss_correlations(problem.A, problem.b, problem.loss)
-    return problem.constraint == :signed ? maximum(abs, correlations) :
-           max(zero(eltype(correlations)), maximum(correlations))
+    return _zero_solution_lambda(problem.penalty, correlations,
+                                 problem.constraint)
 end
 
 _lambda_max(solver::Union{FISTASolver,GroupFISTASolver,ADMMSolver}) =
@@ -86,7 +85,8 @@ with zero (sparse) solution, `lambda_max`, through `min_ratio * lambda_max`.
 
 - Signed LASSO: `lambda_max = maximum(abs, A' * ψ(b))`; nonnegative LASSO:
   `max(0, maximum(A' * ψ(b)))`, where `ψ` is the loss derivative (`ψ(b) = b`
-  for least squares).
+  for least squares). With `WeightedL1`, each correlation is divided by its
+  weight first.
 - Group LASSO: the largest group norm of those correlations over its weight.
 - Sparse-plus-ridge block problems: the same formula with `b` replaced by the
   residual of the ridge-only fit, which depends on the ridge penalty. That fit

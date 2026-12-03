@@ -44,8 +44,8 @@ function ADMMSolver(problem::LassoProblem; rho=1.0, stop=DualGapStop(),
         throw(ArgumentError("ADMM currently requires a CPU dense matrix; use FISTA for device arrays"))
     problem.loss isa LeastSquares ||
         throw(ArgumentError("ADMM supports only the least-squares loss; use FISTA for Huber"))
-    problem.penalty isa L1 ||
-        throw(ArgumentError("ADMM supports only the L1 penalty; use FISTA for Huber"))
+    problem.penalty isa Union{L1,WeightedL1} ||
+        throw(ArgumentError("ADMM supports only the L1 and WeightedL1 penalties; use FISTA for Huber"))
     rho isa Real && isfinite(rho) && rho > 0 ||
         throw(ArgumentError("rho must be a finite positive real"))
     _validate_stop_number(feasibility_atol, "feasibility_atol")
@@ -135,13 +135,10 @@ end
 _admm_base(solver::ADMMSolver) = solver
 
 function _admm_z_step!(solver::ADMMSolver, lambda)
-    threshold = lambda / solver.rho
-    if solver.problem.constraint == :nonnegative
-        @. solver.z = max(solver.x + solver.u - threshold, 0)
-    else
-        @. solver.z = sign(solver.x + solver.u) *
-                       max(abs(solver.x + solver.u) - threshold, 0)
-    end
+    problem = solver.problem
+    @. solver.q = solver.x + solver.u    # q is free until the next x-step
+    _penalty_prox!(problem.penalty, solver.z, solver.q, lambda / solver.rho,
+                   problem.constraint)
     return nothing
 end
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+### Added
+
+- `WeightedL1(weights)`: individually weighted L1 penalty
+  `λ∑ⱼwⱼ|xⱼ|` for `LassoProblem` and the sparse block of
+  `BlockLassoRidgeProblem`. Supported by FISTA (CPU and GPU), ADMM,
+  `lambda_grid`, paths, `cross_validate` and `sample_posterior`.
+  Results with `L1()` are unchanged bit for bit.
+
 ## 0.2.0
 
 A code-quality release. Numerical results are unchanged: 2,772 recorded

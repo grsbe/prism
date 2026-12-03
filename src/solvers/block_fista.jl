@@ -98,7 +98,7 @@ function block_kkt_residual(problem::BlockLassoRidgeProblem, x, z,
                                  problem.A * x + problem.B * z - problem.b)
     gx = adjoint(problem.A) * residual
     gz = adjoint(problem.B) * residual .+ ridge .* z
-    vx = _kkt_violation.(problem.penalty, x, gx, lambda,
+    vx = _kkt_violations(problem.penalty, x, gx, lambda,
                          problem.x_constraint == :nonnegative)
     vz = problem.z_constraint == :nonnegative ?
          ifelse.(z .> 0, abs.(gz), max.(-gz, 0)) : abs.(gz)
@@ -315,8 +315,8 @@ function _fista_kkt(solver::BlockFISTASolver, lambda)
     gz .+= solver.ridge .* z
     vx = view(base.prox_input, 1:nx)
     vz = view(base.prox_input, nx+1:length(base.prox_input))
-    vx .= _kkt_violation.(p.penalty, x, gx, lambda,
-                          p.x_constraint == :nonnegative)
+    _kkt_violations!(vx, p.penalty, x, gx, lambda,
+                     p.x_constraint == :nonnegative)
     if p.z_constraint == :nonnegative
         @. vz = ifelse(z > 0, abs(gz), max(-gz, 0))
     else
@@ -371,8 +371,7 @@ workspace as the warm start for the first path point.
 """
 function _lambda_max(solver::BlockFISTASolver)
     p = solver.problem
-    p.penalty isa L1 ||
-        throw(ArgumentError("lambda_grid needs the L1 penalty; the Huber penalty has no zero-solution lambda_max, so pass lambdas explicitly"))
+    _require_zero_solution_lambda(p.penalty)
     # ‖A'ψ(r)‖∞ ≤ ‖A‖_F √(2ℓ(b)) at every point no worse than zero, so the
     # sparse block is exactly zero at this penalty.
     certain = sqrt(_frobenius_squared(p.A) * 2 * _loss_value(p.loss, p.b))
@@ -380,8 +379,6 @@ function _lambda_max(solver::BlockFISTASolver)
     fit = solve!(solver, certain; warm_start=false)
     fit.converged ||
         @warn "The ridge-only fit behind lambda_max did not converge; the grid is approximate" stop_reason=fit.stop_reason
-    u = _loss_derivative!(p.loss, p.B * fit.z - p.b)
-    g = adjoint(p.A) * u
-    return p.x_constraint == :signed ? maximum(abs, g) :
-           max(zero(eltype(g)), -minimum(g))
+    u = _loss_derivative!(p.loss, p.b - p.B * fit.z)
+    return _zero_solution_lambda(p.penalty, adjoint(p.A) * u, p.x_constraint)
 end

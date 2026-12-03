@@ -87,6 +87,24 @@ starts at $\lambda_{\max}=\|A^\top\psi_\delta(b)\|_\infty$ (positive part for
 nonnegative coefficients; groupwise norms for group LASSO). ADMM is not
 extended, because its $x$-update relies on a least-squares factorization.
 
+## Individually weighted L1 penalty
+
+`penalty=WeightedL1(w)` replaces $\lambda\|x\|_1$ by
+$\lambda\sum_j w_j|x_j|$ with $w_j>0$. Three things change, each
+coordinate by coordinate:
+
+- the proximal step thresholds coefficient $j$ by $t\lambda w_j$;
+- the dual constraint is $|(A^\top u)_j|\le\lambda w_j$ (or
+  $-(A^\top u)_j\le\lambda w_j$ for nonnegative coefficients), so the
+  dual point is scaled by $\max(1,\max_j |(A^\top u)_j|/(\lambda w_j))$;
+- zero is optimal from $\lambda_{\max}=\max_j |(A^\top\psi(b))_j|/w_j$.
+
+The KKT violation of coefficient $j$ is divided by $w_j$ before the maximum
+is taken, as for group LASSO. The problem is equivalent to plain LASSO on the
+rescaled columns $A_j/w_j$ with $x_j=u_j/w_j$; Prism solves it directly so
+the design is not copied. A zero weight is excluded because the dual
+constraint could then not be met by scaling.
+
 ## Huber penalty
 
 Plain and block FISTA can replace $\lambda\|x\|_1$ (block: on $x$ only) by

@@ -65,7 +65,7 @@ _cv_predict(heldout, fit) = heldout.A * fit.x
 _cv_predict(heldout::BlockLassoRidgeProblem, fit) =
     heldout.A * fit.x + heldout.B * fit.z
 
-_cv_has_lambda_max(p) = p.penalty isa L1
+_cv_has_lambda_max(p) = !(p.penalty isa Huber)
 _cv_has_lambda_max(::GroupLassoProblem) = true
 
 """
@@ -74,7 +74,8 @@ _cv_has_lambda_max(::GroupLassoProblem) = true
 
 Grouped K-fold CV over the sparsity penalty for a `LassoProblem`, a
 `GroupLassoProblem` or, at a fixed `ridge`, a `BlockLassoRidgeProblem`, each
-signed or nonnegative with the L1 penalty (the Huber penalty is rejected).
+signed or nonnegative with the L1 or weighted L1 penalty (the Huber penalty
+is rejected).
 The caller supplies fold IDs (or obtains them from `ordered_group_folds`);
 Prism never randomly splits observations. For each training fold, compute its
 own zero-solution `lambda_max`, then solve the *same descending
@@ -103,7 +104,7 @@ function cross_validate(problem::Union{LassoProblem,GroupLassoProblem,
                                                 length=DEFAULT_LASSO_PATH_POINTS)),
                         score=_cv_rmse)
     _cv_has_lambda_max(problem) ||
-        throw(ArgumentError("cross_validate needs the L1 penalty: its lambda ratios are relative to each fold's zero-solution lambda_max, which the Huber penalty does not have"))
+        throw(ArgumentError("cross_validate needs the L1 or WeightedL1 penalty: its lambda ratios are relative to each fold's zero-solution lambda_max, which the Huber penalty does not have"))
     ids, n_folds = _validated_cv_folds(fold_ids, length(problem.b))
     ratios = collect(lambda_ratios)
     isempty(ratios) && throw(ArgumentError("lambda_ratios must be nonempty"))

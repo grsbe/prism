@@ -1,6 +1,6 @@
 name = "Prism"
 uuid = "3fea0f5b-4774-4b8c-bfb9-727f0d5ab437"
-version = "0.2.0"
+version = "0.2.1"
 
 [deps]
 CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"

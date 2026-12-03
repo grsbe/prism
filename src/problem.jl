@@ -15,6 +15,8 @@ The algebraic problem `min_x ℓ(A*x-b) + λ*R(x)`, with the default
 least-squares loss `ℓ(r) = 0.5*norm(r)^2` and L1 penalty `R(x) = norm(x,1)`.
 `loss=Huber(delta)` selects the robust Huber loss and `penalty=Huber(delta)`
 the (non-sparse) Huber penalty; both are FISTA only.
+`penalty=WeightedL1(weights)` penalizes `λ∑ⱼwⱼ|xⱼ|` with one weight per
+coefficient.
 `constraint=:nonnegative` adds `x ≥ 0`. Background subtraction, physical
 dictionaries, and whitening belong in the construction of `A` and `b`.
 """
@@ -42,7 +44,7 @@ function LassoProblem(A::AbstractMatrix, b::AbstractVector; constraint=:signed,
     _all_finite(A) && all(isfinite, b) ||
         throw(ArgumentError("A and b must contain only finite values"))
     return LassoProblem(A, b, constraint, _convert_loss(loss, eltype(b)),
-                        _convert_penalty(penalty, eltype(b)))
+                        _adapt_penalty(penalty, b, size(A, 2)))
 end
 
 # For designs whose parts were validated already (the block solver's `[A B]`):
